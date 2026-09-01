@@ -1,0 +1,36 @@
+# Conda environment for the USSF player-cohesion practicum.
+# Create:   conda env create -f environment.yml
+# Update:   conda env update -f environment.yml --prune
+# Activate: conda activate ussf-practicum
+#
+# Covers the current candidate research directions (pitch control/Voronoi,
+# Bayesian shrinkage on dyads/trios, passing-network structure, off-ball run
+# complementarity, movement synchrony/DTW). Trim once we land on one.
+name: ussf-practicum
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.11
+  - pandas
+  - numpy
+  - scipy
+  - matplotlib
+  - seaborn
+  - plotly
+  - jupyterlab
+  - ipykernel
+  - networkx           # passing-network structure (centrality, clustering)
+  - scikit-learn
+  - statsmodels
+  - shapely             # geometry helpers for pitch-control / Voronoi work
+  - pymc                # hierarchical Bayesian shrinkage
+  - arviz                # diagnostics/plots for pymc models
+  - python-dotenv        # load API credentials from a local .env file
+  - requests
+  - black                 # formatter (optional, drop if you don't want it)
+  - pip
+  - pip:
+      - skillcorner           # official SkillCorner Python API client
+      - skillcornerviz        # SkillCorner's pitch-plotting helpers
+      - dtaidistance           # DTW for movement-synchrony comparisons

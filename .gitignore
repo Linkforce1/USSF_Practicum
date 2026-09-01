@@ -1,0 +1,25 @@
+# Credentials
+.env
+.env.example
+
+# Project-management docs (kept local only, not pushed)
+*.pdf
+*.docx
+SETUP.md
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Conda / venv
+.conda/
+venv/
+.venv/
+
+# OS
+.DS_Store
+
+# SkillCorner dataset -- per practicum rules, never push this to a repo
+# (tracking + dynamic-event CSVs; more subfolders/files expected here)
+sporting/

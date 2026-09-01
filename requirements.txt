@@ -1,0 +1,28 @@
+# Pip-only fallback (e.g. if you're not using conda, or need it for a tool
+# that only reads requirements.txt). Prefer `environment.yml` + conda for the
+# primary shared env -- this list is looser and unpinned by design, since
+# pymc/PyTensor and geometry libs (shapely) are much easier to get working
+# via conda-forge's prebuilt binaries than via pip on macOS.
+
+pandas
+numpy
+scipy
+matplotlib
+seaborn
+plotly
+jupyterlab
+ipykernel
+networkx
+scikit-learn
+statsmodels
+shapely
+pymc
+arviz
+python-dotenv
+requests
+black
+
+# SkillCorner-specific
+skillcorner
+skillcornerviz
+dtaidistance
