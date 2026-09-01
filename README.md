@@ -23,8 +23,6 @@ conda env create -f environment.yml
 conda activate ussf-practicum
 ```
 
-(No conda? `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`)
-
 ### Environment variables
 
 Create a `.env` file in the project root (not tracked in git) with:
@@ -48,8 +46,3 @@ options, possessions, etc.), plus `matches.csv`. It is **not tracked in
 git** — per the sponsor data-use agreement, this dataset must never be
 uploaded to a public or online code repo or shared with third parties.
 Anyone working on this repo needs to obtain the data separately.
-
-## Notes
-
-- No LLM/GPT-based analysis of the dataset itself — LLM use is limited to
-  peripheral asset creation (e.g. presentation graphics).
