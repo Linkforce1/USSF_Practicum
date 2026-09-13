@@ -29,6 +29,7 @@ dependencies:
   - python-dotenv        # load API credentials from a local .env file
   - requests
   - black                 # formatter (optional, drop if you don't want it)
+  - pytest                # test runner for tests/ -- documented, so installed
   - pip
   - pip:
       - skillcorner           # official SkillCorner Python API client

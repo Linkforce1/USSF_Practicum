@@ -38,6 +38,31 @@ Then verify API access:
 python3 scripts/skillcorner_api_smoketest.py
 ```
 
+## Tests
+
+Regression tests pin every defect found in the Phase 1 audits. Run from the repo root:
+
+```bash
+python3 -m pytest tests/ -q        # pytest is in environment.yml / requirements.txt
+python3 tests/test_adjacency.py    # same tests, no pytest needed
+```
+
+The integration tests read three matches out of `sporting/` (`1001995`, `1245009`,
+`894227`); the synthetic tests need no data at all and are the ones that actually pin a
+rule. Both kinds matter — see the note at the top of `tests/test_adjacency.py`.
+
+## Notebooks
+
+`notebooks/phase1_adjacency.ipynb` is verified top-to-bottom (Restart Kernel and Run All,
+~100 s). It contains only the Gate 1 validation tables and a stratified static frame grid;
+the earlier animation and clip-diagnostic cells were removed to keep the notebook small
+and avoid embedding raw tracking frames. Outputs are deliberately cleared in the saved
+notebook. Clear them again after any local run before committing:
+
+```bash
+jupyter nbconvert --clear-output --inplace notebooks/phase1_adjacency.ipynb
+```
+
 ## Data
 
 The `sporting/` folder holds the SkillCorner tracking data (per-match
