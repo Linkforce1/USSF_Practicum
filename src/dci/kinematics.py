@@ -27,8 +27,8 @@ DT = 1.0 / FPS
 
 MAX_PLAUSIBLE_SPEED = 12.0
 
-SMOOTH_WINDOW = 5            # frames; 5 = 0.5 s
-POLYORDER = 2                # must be < SMOOTH_WINDOW, or savgol raises
+SMOOTH_WINDOW = 5            
+POLYORDER = 2                
 RUN_KEYS = ("match_id", "player_id", "period_id")
 
 
