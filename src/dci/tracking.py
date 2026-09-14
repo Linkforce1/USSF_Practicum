@@ -18,7 +18,26 @@ import pandas as pd
 
 TRACK_COLS = ["x", "y", "frame_id", "period_id", "player_id",
               "team_id", "ball_owning_team_id"]
-EVENT_FILES = ("player_possessions.csv", "off_ball_runs.csv", "passing_options.csv")
+EVENT_TABLES = ("player_possessions", "off_ball_runs", "passing_options")
+
+
+def read_table(match_dir, name: str, columns=None) -> pd.DataFrame:
+    """One table of one match, parquet if it exists, CSV otherwise.
+
+    `name` is the stem -- "tracking", "player_possessions" and so on. Parquet
+    wins because it is ~15x smaller and several times faster to read, but the CSV
+    path stays so a freshly downloaded dataset works without converting first.
+    Returns an empty frame when neither exists.
+    """
+    d = Path(match_dir)
+    pq, csv = d / f"{name}.parquet", d / f"{name}.csv"
+    if pq.exists():
+        df = pd.read_parquet(pq)
+        return df[[c for c in columns if c in df.columns]] if columns else df
+    if csv.exists():
+        keep = (lambda c: c in columns) if columns else None
+        return pd.read_csv(csv, usecols=keep, low_memory=False)
+    return pd.DataFrame(columns=list(columns) if columns else [])
 
 # Thresholds for the geometric goalkeeper test. Measured, not guessed: over 40
 # matches (161 team-periods) every LABELLED keeper has a median margin of at least
@@ -38,8 +57,8 @@ def load_tracking(match_dir, drop_offpitch=True) -> pd.DataFrame:
     ball_owning_team_id, match_id.
     """
     match_dir = Path(match_dir)
-    tr = pd.read_csv(match_dir / "tracking.csv",
-                     usecols=lambda c: c in TRACK_COLS, low_memory=False)
+    tr = read_table(match_dir, "tracking", TRACK_COLS)
+    tr["player_id"] = tr.player_id.astype(str)
     tr = tr[tr.player_id != "ball"].copy()
     for c in ("x", "y"):
         tr[c] = pd.to_numeric(tr[c], errors="coerce")
@@ -53,10 +72,8 @@ def load_tracking(match_dir, drop_offpitch=True) -> pd.DataFrame:
 def load_ball(match_dir) -> pd.DataFrame:
     """Ball position per frame."""
     match_dir = Path(match_dir)
-    b = pd.read_csv(match_dir / "tracking.csv",
-                    usecols=lambda c: c in ("x", "y", "frame_id", "player_id"),
-                    low_memory=False)
-    b = b[b.player_id == "ball"][["frame_id", "x", "y"]]
+    b = read_table(match_dir, "tracking", ("x", "y", "frame_id", "player_id"))
+    b = b[b.player_id.astype(str) == "ball"][["frame_id", "x", "y"]]
     return b.rename(columns={"x": "ball_x", "y": "ball_y"}).apply(pd.to_numeric, errors="coerce")
 
 
@@ -73,13 +90,10 @@ def position_map(match_dir) -> pd.DataFrame:
     """
     match_dir = Path(match_dir)
     frames = []
-    for f in EVENT_FILES:
-        p = match_dir / f
-        if not p.exists():
-            continue
-        df = pd.read_csv(p, usecols=lambda c: c in ("player_id", "player_position"),
-                         low_memory=False)
-        frames.append(df.dropna(subset=["player_id", "player_position"]))
+    for name in EVENT_TABLES:
+        df = read_table(match_dir, name, ("player_id", "player_position"))
+        if len(df):
+            frames.append(df.dropna(subset=["player_id", "player_position"]))
     if not frames:
         return pd.DataFrame(columns=["player_id", "position"])
     ev = pd.concat(frames, ignore_index=True)

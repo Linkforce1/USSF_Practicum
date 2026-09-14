@@ -38,9 +38,9 @@ def phase_intervals(match_dir) -> pd.DataFrame:
     `n_defensive_lines` in the phase (both ~45% populated; None where absent) and
     exist so an audit can sample back-three and back-four phases separately.
     """
+    from .tracking import read_table
     match_dir = Path(match_dir)
-    pp = pd.read_csv(match_dir / "player_possessions.csv", low_memory=False,
-                     usecols=lambda c: c in PHASE_COLS)
+    pp = read_table(match_dir, "player_possessions", PHASE_COLS)
     pp = pp.dropna(subset=["frame_start", "frame_end", "phase_index"])
 
     agg = {"fs": ("frame_start", "min"), "fe": ("frame_end", "max")}

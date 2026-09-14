@@ -20,7 +20,7 @@ import pandas as pd
 
 from .adjacency import detect
 from .phases import phase_intervals, phase_at
-from .tracking import load_ball, position_map
+from .tracking import load_ball, position_map, read_table
 
 PITCH_L, PITCH_W = 105.0, 68.0
 
@@ -141,8 +141,8 @@ def animate_and_show(match_dir, frame_id, out_path=None, n=4, pad=100, height=70
 
 def _team_names(match_dir):
     """team_id -> short name, from the event tables."""
-    pp = pd.read_csv(Path(match_dir) / "player_possessions.csv", low_memory=False,
-                     usecols=["team_id", "team_shortname"]).dropna()
+    pp = read_table(match_dir, "player_possessions",
+                    ("team_id", "team_shortname")).dropna()
     return pp.groupby("team_id").team_shortname.first().to_dict()
 
 
