@@ -1,15 +1,10 @@
-"""Where the dataset lives -- one place, so the laptop and Databricks differ by a
-setting rather than an edit.
-
+"""
     laptop      (default)            <repo>/sporting
     Databricks  DCI_DATA_ROOT=...    /Volumes/workspace/default/sporting
 
 Set the environment variable once at the top of a notebook session:
 
     import os; os.environ['DCI_DATA_ROOT'] = '/Volumes/workspace/default/sporting'
-
-Nothing else in the codebase should ever spell out a dataset path. Two notebooks
-with two different hardcoded roots is how the copies start to diverge.
 """
 import os
 from pathlib import Path
