@@ -2,19 +2,6 @@
 
 Turns positions into velocity.
 
-Synchronization Rate compares how two defenders are MOVING, so the direction of
-these vectors is the signal. Two things will silently corrupt them:
-
-  1. `frame_id` is not contiguous. Velocity must therefore be
-     computed within contiguous runs and left undefined at their edges.
-
-  2. Velocity is computed on the RAW `x`, `y`. Rotate the finished velocity VECTOR instead, with
-     rotate_velocity(), and only where a consumer needs the defending team's
-     frame of reference.
-
-A player who leaves the pitch has null coordinates and is dropped by
-load_tracking, so their own series gains a gap too -- runs are per player, not
-per match.
 """
 from __future__ import annotations
 
@@ -22,13 +9,11 @@ import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
 
-FPS = 10                     # confirmed: timestamp step 0.1 s
+FPS = 10                     
 DT = 1.0 / FPS
 
 MAX_PLAUSIBLE_SPEED = 12.0
-
-SMOOTH_WINDOW = 5            # frames; 5 = 0.5 s
-POLYORDER = 2                # must be < SMOOTH_WINDOW, or savgol raises
+                         
 RUN_KEYS = ("match_id", "player_id", "period_id")
 
 
@@ -52,8 +37,8 @@ def frame_runs(tr: pd.DataFrame) -> pd.DataFrame:
     
 
 def player_velocity(tr: pd.DataFrame, fps: int = FPS,
-                    smooth_window: int = SMOOTH_WINDOW,
-                    polyorder: int = POLYORDER) -> pd.DataFrame:
+                    smooth_window: int = 5,
+                    polyorder: int = 2) -> pd.DataFrame:
     """Per-frame velocity for every player, computed inside contiguous runs.
 
     Savitzky-Golay with deriv=1: it smooths and differentiates in one symmetric
