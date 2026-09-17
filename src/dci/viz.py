@@ -1,21 +1,14 @@
-"""Pitch plots for eye-checking adjacency detection.
-
-Everything is drawn in the NORMALISED frame (xn, yn): the defending team's own
-goal is always at the left, they attack to the right. So the detected line
-should sit toward the left of the frame with the ball to its right.
-"""
+"""Plot normalized tracking frames and detected defensive lines for visual audits."""
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Nominal dimensions. Real pitches vary (matches.csv shows 103x65 and 105x68) and
-# the matches.csv we hold does not join to these 213 matches, so true dimensions are
-# unknown -- see docs/data_dictionary.md. Pass length/width explicitly once we have them.
 PITCH_L, PITCH_W = 105.0, 68.0
 
 
 def draw_pitch(ax, length=PITCH_L, width=PITCH_W):
+    """Draw a metric football pitch on a Matplotlib axis."""
     h, w = length / 2, width / 2
     ax.add_patch(plt.Rectangle((-h, -w), length, width, fc="#F4F6F3", ec="#B9C2BA", lw=1.2, zorder=0))
     ax.plot([0, 0], [-w, w], color="#B9C2BA", lw=1.2, zorder=1)
@@ -30,7 +23,7 @@ def draw_pitch(ax, length=PITCH_L, width=PITCH_W):
 
 
 def plot_frame(ax, frame_id, trn, line, ball=None, positions=None, title=None):
-    """One frame: every tracked player, with the detected line joined up."""
+    """Plot tracked players, ball, and detected line for one frame."""
     draw_pitch(ax)
     f = trn[trn.frame_id == frame_id]
     lf = line[line.frame_id == frame_id].sort_values("slot")
@@ -55,7 +48,6 @@ def plot_frame(ax, frame_id, trn, line, ball=None, positions=None, title=None):
     if ball is not None:
         b = ball[ball.frame_id == frame_id]
         if len(b):
-            # every row in a frame now carries the same rotation sign
             sign = f.attack_sign.iloc[0]
             ax.scatter(b.ball_x * sign, b.ball_y * sign, s=70, c="#93362B",
                        marker="o", ec="white", lw=1.2, zorder=7, label="ball")
@@ -65,6 +57,7 @@ def plot_frame(ax, frame_id, trn, line, ball=None, positions=None, title=None):
 
 def plot_grid(frame_ids, trn, line, ball=None, positions=None, titles=None,
               ncols=2, path=None):
+    """Plot several frames from one match in a grid."""
     n = len(frame_ids)
     nrows = int(np.ceil(n / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(7.2 * ncols, 4.9 * nrows))
@@ -83,14 +76,7 @@ def plot_grid(frame_ids, trn, line, ball=None, positions=None, titles=None,
 
 
 def plot_audit_grid(picks, packs, ncols=3, path=None, figsize=(6.4, 4.4)):
-    """A multi-match audit grid.
-
-    `picks` is the frame table from sampling.audit_sample (needs match_id,
-    frame_id, title, reason); `packs` maps match_id -> sampling.pack_for_plots().
-    Each panel is titled with the sampling reason, so a reader can see the grid
-    covers phases, formations, ambiguous frames and churn rather than six frames
-    of the same easy possession.
-    """
+    """Plot sampled audit frames from multiple matches and optionally save them."""
     n = len(picks)
     if n == 0:
         raise ValueError("no frames to plot")

@@ -1,34 +1,17 @@
-"""Loading and direction-normalisation of SkillCorner tracking data.
+"""Load SkillCorner tracking data and normalize it to the defending team's direction."""
 
-Phase 1 utilities. Facts these rely on are established in docs/data_dictionary.md:
-  * `speed`, `ball_state` and `d` are empty in every match -- never read them.
-  * A null `x` means the player is not on the pitch. This is the on-pitch test.
-  * `x` is pitch length, `y` is pitch width, both absolute metres from midfield.
-  * `ball_owning_team_id` is populated on ~62-73% of frames; null means neither
-    team has clear possession.
-  * Teams switch ends between periods, so playing direction is per (team, period).
-  * `player_position` is complete on event ROWS, which is not the same as being
-    complete per player: anyone who never registers a qualifying event carries no
-    position at all. Substitute goalkeepers are the case that bites -- see
-    goalkeeper_ids.
-"""
 from pathlib import Path
 import numpy as np
 import pandas as pd
 
 TRACK_COLS = ["x", "y", "frame_id", "period_id", "player_id",
               "team_id", "ball_owning_team_id"]
+
 EVENT_TABLES = ("player_possessions", "off_ball_runs", "passing_options")
 
 
 def read_table(match_dir, name: str, columns=None) -> pd.DataFrame:
-    """One table of one match, parquet if it exists, CSV otherwise.
-
-    `name` is the stem -- "tracking", "player_possessions" and so on. Parquet
-    wins because it is ~15x smaller and several times faster to read, but the CSV
-    path stays so a freshly downloaded dataset works without converting first.
-    Returns an empty frame when neither exists.
-    """
+    """Read a match table from Parquet or CSV, returning empty if absent."""
     d = Path(match_dir)
     pq, csv = d / f"{name}.parquet", d / f"{name}.csv"
     if pq.exists():
@@ -39,23 +22,13 @@ def read_table(match_dir, name: str, columns=None) -> pd.DataFrame:
         return pd.read_csv(csv, usecols=keep, low_memory=False)
     return pd.DataFrame(columns=list(columns) if columns else [])
 
-# Thresholds for the geometric goalkeeper test. Measured, not guessed: over 40
-# matches (161 team-periods) every LABELLED keeper has a median margin of at least
-# 15.74 m behind their next-deepest team-mate (median 22.7 m), and not one
-# outfielder anywhere clears the presence+rate bar at all. The cut below therefore
-# sits in an empty band, which is why it is not load-bearing -- but it is set well
-# above any plausible striker or sweeper (a few metres) rather than at the edge.
 GK_MIN_FRAMES = 100        # 10 s at 10 FPS -- below this a "deepest" rate is noise
 GK_MIN_DEEP_RATE = 0.80    # share of their ON-PITCH frames a keeper is deepest
 GK_MIN_MARGIN = 10.0       # median metres behind the next-deepest team-mate
 
 
 def load_tracking(match_dir, drop_offpitch=True) -> pd.DataFrame:
-    """Frame-player rows for one match. Ball rows removed; players only.
-
-    Returns columns: frame_id, period_id, player_id, team_id, x, y,
-    ball_owning_team_id, match_id.
-    """
+    """Load player tracking rows, optionally dropping off-pitch coordinates."""
     match_dir = Path(match_dir)
     tr = read_table(match_dir, "tracking", TRACK_COLS)
     tr["player_id"] = tr.player_id.astype(str)
@@ -78,16 +51,7 @@ def load_ball(match_dir) -> pd.DataFrame:
 
 
 def position_map(match_dir) -> pd.DataFrame:
-    """player_id -> modal position, pooled over the event tables.
-
-    tracking.csv carries no position column. This is used to validate adjacency
-    detection and to identify labelled goalkeepers for exclusion. It never
-    selects line members -- the deep-N membership rule does not depend on labels.
-
-    COVERAGE WARNING: `player_position` is 100% populated on the event rows that
-    exist, but a player with no qualifying event in any of the three tables is
-    absent from this map entirely. Never treat a missing position as "outfielder".
-    """
+    """Map each player to their modal position across available event tables."""
     match_dir = Path(match_dir)
     frames = []
     for name in EVENT_TABLES:
@@ -104,19 +68,9 @@ def position_map(match_dir) -> pd.DataFrame:
 
 
 def _deepest_stats(g: pd.DataFrame, sign: int) -> pd.DataFrame:
-    """Per player: how often they are their team's deepest, and by how far.
-
-    `sign` says which end holds the team's own goal: depth = sign * x, largest is
-    deepest. Every frame is treated independently, so substitutions need no
-    interval bookkeeping -- a keeper is simply the deepest player in the frames
-    they are on the pitch, and `rate` is taken over exactly those frames.
-
-    Columns: n_deep, pres, rate, med_margin (median metres clear of the
-    next-deepest teammate, over the frames where this player was deepest).
-    """
+    """Calculate each player's deepest-position rate and median depth margin."""
     d = g[["frame_id", "player_id", "x"]].copy()
     d["s"] = sign * d.x
-    # player_id as the secondary sort key keeps exact ties deterministic
     d = d.sort_values(["frame_id", "s", "player_id"], kind="mergesort")
     d = d[d.groupby("frame_id").frame_id.transform("size") >= 2]
     if d.empty:
@@ -135,14 +89,7 @@ def _deepest_stats(g: pd.DataFrame, sign: int) -> pd.DataFrame:
 def geometric_gk_candidates(g: pd.DataFrame, min_frames: int = GK_MIN_FRAMES,
                             min_rate: float = GK_MIN_DEEP_RATE,
                             min_margin: float = GK_MIN_MARGIN) -> set:
-    """Goalkeeper ids for ONE (team, period) block, from geometry alone.
-
-    Which end the team defends is decided from the data, not assumed and not
-    taken from any label: the own-goal end is whichever end's most extreme player
-    stands furthest clear of the next one. A keeper sits 10-25 m behind the back
-    line; the most advanced striker is a couple of metres ahead of the next
-    attacker. That asymmetry is what picks the end.
-    """
+    """Identify goalkeeper candidates from persistent depth and separation."""
     best = None
     for sign in (1, -1):
         a = _deepest_stats(g, sign)
@@ -158,26 +105,9 @@ def geometric_gk_candidates(g: pd.DataFrame, min_frames: int = GK_MIN_FRAMES,
 
 
 def goalkeeper_ids(tr: pd.DataFrame, match_dir=None) -> dict:
-    """team_id -> SET of goalkeeper player_ids for the match.
-
-    A set, not a single id: matches in this corpus use two keepers for one team,
-    and returning only one leaves the substitute in the outfield pool, where the
-    deepest-N rule promptly selects them into the "defensive line".
-
-    Labels AND geometry, always both, unioned -- geometry is not a fallback. An
-    earlier version ran geometry only for a team with no labelled keeper, which
-    meant a substitute keeper who never registered an event was invisible: in
-    match 894227, Nicole Barnhart (149865) has no event-table position and was
-    selected into the defensive line in 1,499 frames while her labelled
-    team-mate satisfied the has-a-keeper test. Labels catch keepers who played
-    the ball; geometry catches keepers who did anything at all.
-
-    Geometry is evaluated per (team, period) because teams change ends, and it
-    is deterministic: no set iteration, ties broken on player_id.
-    """
+    """Return goalkeeper IDs by team using the union of labels and geometry."""
     gks = {t: set() for t in pd.unique(tr.team_id.dropna())}
 
-    # 1. position labels from the event tables, where a player has any event
     if match_dir is not None:
         pm = position_map(match_dir)
         if len(pm):
@@ -188,7 +118,6 @@ def goalkeeper_ids(tr: pd.DataFrame, match_dir=None) -> dict:
                 if t in gks:
                     gks[t].add(pid)
 
-    # 2. geometry, unconditionally, for every team and period
     for (team, per), g in tr.groupby(["team_id", "period_id"], observed=True):
         gks.setdefault(team, set())
         gks[team] |= geometric_gk_candidates(g)
@@ -201,13 +130,7 @@ def all_goalkeepers(gks: dict) -> set:
 
 
 def attack_direction(tr: pd.DataFrame, gks: dict = None, match_dir=None) -> pd.DataFrame:
-    """Per (team_id, period_id): +1 if the team attacks toward +x, else -1.
-
-    Taken from the goalkeeper's mean x, which is unambiguous -- team mean x is
-    not, since a team defending deep and breaking quickly sits near zero. Where a
-    team used two keepers, only one is on the pitch at a time, so pooling their
-    positions within a period is safe.
-    """
+    """Infer each team's attacking sign by period from goalkeeper position."""
     gks = gks if gks is not None else goalkeeper_ids(tr, match_dir)
     rows = []
     for (team, per), g in tr.groupby(["team_id", "period_id"], observed=True):
@@ -221,14 +144,7 @@ def attack_direction(tr: pd.DataFrame, gks: dict = None, match_dir=None) -> pd.D
 
 
 def frame_rotation(dirs: pd.DataFrame, def_frames: pd.DataFrame) -> pd.DataFrame:
-    """ONE rotation sign per frame -- the defending team's.
-
-    This must be a per-FRAME quantity, not a per-team one. The two teams always
-    hold opposite attack signs, so rotating each player by their own team's sign
-    mirrors the teams relative to each other and puts the attacking side at the
-    wrong end of the pitch. Everything drawn or measured in a frame -- both teams
-    and the ball -- has to share a single frame of reference.
-    """
+    """Assign each frame the defending team's rotation sign."""
     d = def_frames.merge(dirs[["team_id", "period_id", "attack_sign"]],
                          left_on=["def_team", "period_id"],
                          right_on=["team_id", "period_id"], how="left")
@@ -236,17 +152,7 @@ def frame_rotation(dirs: pd.DataFrame, def_frames: pd.DataFrame) -> pd.DataFrame
 
 
 def normalise_direction(tr: pd.DataFrame, rot: pd.DataFrame) -> pd.DataFrame:
-    """Add xn, yn so the DEFENDING team always attacks toward +xn.
-
-    `rot` is the per-frame sign from frame_rotation(). Switching ends is a
-    180-degree rotation, so BOTH axes are negated -- flipping x alone would
-    mirror left and right and corrupt any ordering.
-
-    After this, for every row in a frame: the defending team's own goal is at
-    -xn, so DEEPER MEANS SMALLER xn, and ordering by yn is a consistent sweep
-    across the defensive line. Frames with no known possessor carry no defending
-    team and therefore no orientation, so they are dropped here.
-    """
+    """Add normalized coordinates with the defending team attacking toward +x."""
     out = tr.merge(rot, on="frame_id", how="inner")
     out["xn"] = out.x * out.attack_sign
     out["yn"] = out.y * out.attack_sign
@@ -254,11 +160,7 @@ def normalise_direction(tr: pd.DataFrame, rot: pd.DataFrame) -> pd.DataFrame:
 
 
 def defending_team(tr: pd.DataFrame) -> pd.DataFrame:
-    """One row per frame with a known possessor: frame_id, period_id, def_team.
-
-    Frames where ball_owning_team_id is null are dropped -- no clear possession
-    means no defending team to measure.
-    """
+    """Identify the defending team for frames with known possession."""
     f = (tr[["frame_id", "period_id", "ball_owning_team_id"]]
          .drop_duplicates("frame_id").dropna(subset=["ball_owning_team_id"]))
     teams = pd.unique(tr.team_id.dropna())

@@ -1,15 +1,5 @@
-"""Defensive-phase intervals -- constructed in exactly ONE place.
-
-`phase_index` is not a unique key: 2,604 of 83,705 phases (3.11%, across all 213
-matches) carry more than one team or phase type, so grouping on it alone and
-taking the first label mislabels windows. The key is
-(phase_index, period, team_id, phase_type).
-
-This module exists because that defect was first fixed only inside the Phase 1
-notebook, while `animate.possession_span` kept its own `phase_index`-only copy --
-so the animation utility silently retained the bug the notebook had repaired.
-Every consumer now calls in here.
-"""
+"""Construct and query defensive-phase intervals.
+Phases are keyed by index, period, team, and phase type."""
 from pathlib import Path
 
 import numpy as np
@@ -23,21 +13,13 @@ PHASE_KEY = ["phase_index", "period", "team_id", "team_out_of_possession_phase_t
 
 
 def _modal(s):
-    """Most common non-null value, deterministic (mode() returns sorted values)."""
+    """Return the deterministic modal non-null value."""
     s = s.dropna()
     return s.mode().iloc[0] if len(s) else None
 
 
 def phase_intervals(match_dir) -> pd.DataFrame:
-    """Phase spans for one match, keyed by possessing team AND phase type.
-
-    Columns: match_id, phase_index, period, att_team, phase, in_phase, fs, fe,
-    structure, n_lines, organised. `att_team` is the team IN possession, so the
-    DEFENDING team is the other one -- filter with `ph.att_team != def_team`.
-    `structure` / `n_lines` are the modal `defensive_structure` /
-    `n_defensive_lines` in the phase (both ~45% populated; None where absent) and
-    exist so an audit can sample back-three and back-four phases separately.
-    """
+    """Aggregate possession rows into keyed phase intervals for one match."""
     from .tracking import read_table
     match_dir = Path(match_dir)
     pp = read_table(match_dir, "player_possessions", PHASE_COLS)
@@ -58,14 +40,13 @@ def phase_intervals(match_dir) -> pd.DataFrame:
     ph["fs"] = ph.fs.astype(np.int64)
     ph["fe"] = ph.fe.astype(np.int64)
     if "structure" in ph.columns:
-        # read as a float ('442' -> 442.0); a formation is a label, not a number
         ph["structure"] = ph.structure.map(
             lambda v: None if pd.isna(v) else str(int(v)) if isinstance(v, float) else str(v))
     return ph.sort_values(["fs", "fe", "att_team"]).reset_index(drop=True)
 
 
 def _non_overlapping(sub: pd.DataFrame) -> pd.DataFrame:
-    """Drop intervals that start inside a kept one, so IntervalIndex is usable."""
+    """Remove overlapping intervals so they can form an IntervalIndex."""
     sub = sub.sort_values(["fs", "fe"])
     keep, last = np.ones(len(sub), bool), -1
     for i, (a, b) in enumerate(zip(sub.fs.values, sub.fe.values)):
@@ -77,19 +58,12 @@ def _non_overlapping(sub: pd.DataFrame) -> pd.DataFrame:
 
 
 def defending_intervals(ph: pd.DataFrame, def_team) -> pd.DataFrame:
-    """The phases in which `def_team` is the team OUT of possession, de-overlapped."""
+    """Return non-overlapping intervals in which a team is defending."""
     return _non_overlapping(ph[ph.att_team != def_team])
 
 
 def label_blocks(st: pd.DataFrame, ph: pd.DataFrame) -> pd.DataFrame:
-    """Label each stability window with the phase it sits in.
-
-    Adds `phase`, `structure`, `n_lines` and `within_one_phase` -- the last is
-    True only when the window's first AND last frame fall in the same phase
-    interval. A window with no interval covering its first frame gets phase None:
-    those are unlabelled, NOT unlabelled-and-contained, which is the distinction
-    the 57.3% figure originally blurred.
-    """
+    """Attach phase labels and containment status to stability windows."""
     out = []
     for dt, grp in st.groupby("def_team"):
         sub = defending_intervals(ph, dt)
@@ -116,13 +90,7 @@ def label_blocks(st: pd.DataFrame, ph: pd.DataFrame) -> pd.DataFrame:
 
 
 def containment_summary(blocks: pd.DataFrame) -> dict:
-    """Honest denominators for phase containment.
-
-    `within_of_labelled` is the number quoted as 57.3%; it conditions on a window
-    having received a phase label at all. `within_overall` is the share of ALL
-    windows that are both labelled and contained, which is the figure Phase 3's
-    eligibility funnel actually needs.
-    """
+    """Summarize labelled and fully contained stability windows."""
     n = len(blocks)
     lab = blocks.phase.notna()
     return {"windows": n,
@@ -135,12 +103,7 @@ def containment_summary(blocks: pd.DataFrame) -> dict:
 
 
 def phase_at(ph: pd.DataFrame, frame_id: int, def_team=None):
-    """The phase interval containing `frame_id` -> (fs, fe, phase).
-
-    With `def_team` given, only phases where that team is defending are eligible,
-    which is the correct restriction: both teams have a phase covering any given
-    frame. Returns (None, None, None) when nothing covers the frame.
-    """
+    """Return the phase interval containing a frame, optionally for one defender."""
     sub = ph if def_team is None else ph[ph.att_team != def_team]
     hit = sub[(sub.fs <= frame_id) & (sub.fe >= frame_id)].sort_values("fs")
     if not len(hit):

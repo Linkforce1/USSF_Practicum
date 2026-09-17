@@ -1,17 +1,5 @@
-"""Self-contained HTML animation of a possession, for auditing line detection.
-
-Writes a single .html file with the frame data embedded. Opens in any browser,
-no server and no network. Deliberately NOT published anywhere -- the practicum
-rules forbid putting the SkillCorner dataset on a hosted page. Generated files
-land in docs/figures/ and are git-ignored for the same reason.
-
-Everything is drawn in the normalised frame: the defending team's own goal is
-always on the LEFT and they attack to the right, so the detected line should sit
-goal-side of the ball in every frame.
-
-Phase spans come from dci.phases -- this module used to build its own from
-`phase_index` alone and so kept a bug the notebook had already fixed.
-"""
+"""Build self-contained HTML animations for visually auditing line detection.
+Animations embed tracking data and must remain local."""
 import json
 from pathlib import Path
 
@@ -26,12 +14,7 @@ PITCH_L, PITCH_W = 105.0, 68.0
 
 
 def possession_span(match_dir, frame_id, def_team=None):
-    """The phase interval containing `frame_id`, plus its label.
-
-    `def_team` restricts to phases where that team is out of possession; without
-    it the first covering phase wins, which may be the wrong team's. Falls back to
-    a +/-5 s window around the frame when no phase covers it.
-    """
+    """Return the covering possession span, or a five-second fallback window."""
     fs, fe, phase = phase_at(phase_intervals(match_dir), frame_id, def_team=def_team)
     if fs is None:
         return int(frame_id) - 50, int(frame_id) + 50, None
@@ -40,15 +23,7 @@ def possession_span(match_dir, frame_id, def_team=None):
 
 def build_animation(match_dir, frame_start, frame_end, out_path,
                     n=4, pad=0, title_note="", lock_team=None, pack=None):
-    """Render frames [frame_start, frame_end] of one match to an HTML player.
-
-    `lock_team` restricts output to frames where that team is the DEFENDING side.
-    Without it, a possession change mid-window swaps which team is highlighted and
-    flips the pitch end-for-end, which makes the clip useless for auditing.
-
-    `pack` is an optional pre-computed (line, ctx) from detect(), so a caller that
-    already ran detection does not pay for it twice.
-    """
+    """Render a frame interval as an HTML player, optionally locked to one team."""
     match_dir = Path(match_dir)
     line, ctx = pack if pack is not None else detect(match_dir, n=n)[0::2]
     trn, ball = ctx["tracking"], load_ball(match_dir)
@@ -66,7 +41,6 @@ def build_animation(match_dir, frame_start, frame_end, out_path,
     tr = trn[trn.frame_id.isin(frames)]
     bl = ball[ball.frame_id.isin(frames)].set_index("frame_id")
 
-    # defending team + its rotation sign, per frame
     dteam = ln.groupby("frame_id").def_team.first()
     sign = tr[["frame_id", "attack_sign"]].drop_duplicates("frame_id").set_index("frame_id").attack_sign
 
@@ -109,17 +83,8 @@ def build_animation(match_dir, frame_start, frame_end, out_path,
 
 
 def show(path, height=700):
-    """Render a generated animation inline in a notebook cell.
-
-    The document is handed to an iframe via srcdoc so its CSS and script stay
-    sandboxed from the notebook page -- injecting it with display(HTML(...))
-    instead would leak the :root variables and collide on element ids.
-
-    WARNING: the embedded frame data lands in the notebook's saved output, a few
-    hundred KB of raw tracking per cell. That must not be committed, so the
-    notebook writes the file and links it instead of calling this by default.
-    """
-    from IPython.display import HTML          # imported lazily: not needed offline
+    """Display an animation in a sandboxed notebook iframe."""
+    from IPython.display import HTML
     import html as _html
     doc = Path(path).read_text()
     return HTML(
@@ -130,29 +95,21 @@ def show(path, height=700):
 
 
 def animate_and_show(match_dir, frame_id, out_path=None, n=4, pad=100, height=700):
-    """Generate the possession animation for `frame_id` and display it inline.
-
-    Embeds raw tracking in the notebook output -- clear it before committing.
-    """
+    """Generate and display the possession containing a frame."""
     path, n_frames = animate_frame(match_dir, frame_id, out_path, n=n, pad=pad)
     print(f"{n_frames} frames ({n_frames/10:.1f}s) -> {path}")
     return show(path, height=height)
 
 
 def _team_names(match_dir):
-    """team_id -> short name, from the event tables."""
+    """Map team IDs to short names from event data."""
     pp = read_table(match_dir, "player_possessions",
                     ("team_id", "team_shortname")).dropna()
     return pp.groupby("team_id").team_shortname.first().to_dict()
 
 
 def animate_frame(match_dir, frame_id, out_path=None, n=4, pad=0, lock_team=True):
-    """Animate the possession containing `frame_id`, held to one defending team.
-
-    Detection runs FIRST so the defending team is known before the phase interval
-    is chosen -- both teams have a phase covering any frame, and the one that
-    matters is the one where this team is defending.
-    """
+    """Animate the phase containing a frame, optionally locked to its defender."""
     match_dir = Path(match_dir)
     if out_path is None:
         out_path = Path("../docs/figures") / f"possession_{match_dir.name}_f{frame_id}.html"
