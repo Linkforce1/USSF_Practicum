@@ -36,3 +36,6 @@ docs/data_dictionary.md
 docs/DCI_Execution_Plan.pdf
 
 tests
+
+# Derived window tables (built from tracking) -- never push
+data/
