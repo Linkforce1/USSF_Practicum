@@ -68,7 +68,7 @@ def build_animation(match_dir, frame_start, frame_end, out_path,
                  and np.isfinite(b.ball_x) else None,
         })
 
-    names = _team_names(match_dir)
+    names = team_names(match_dir)
     dt0 = dteam.iloc[0]
     meta = {"match_id": match_dir.name, "n": n, "note": title_note,
             "f0": int(frames[0]), "f1": int(frames[-1]),
@@ -101,7 +101,7 @@ def animate_and_show(match_dir, frame_id, out_path=None, n=4, pad=100, height=70
     return show(path, height=height)
 
 
-def _team_names(match_dir):
+def team_names(match_dir):
     """Map team IDs to short names from event data."""
     pp = read_table(match_dir, "player_possessions",
                     ("team_id", "team_shortname")).dropna()

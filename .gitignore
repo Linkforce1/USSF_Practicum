@@ -7,8 +7,10 @@
 *.docx
 SETUP.md
 
-# Generated audit artifacts. The possession animations embed raw tracking frames,
-# so they must never be pushed -- same data-use rule as sporting/ below.
+# Generated audit artifacts (positional replays over raw tracking). Kept local
+# by default -- this repo is private to the team and sponsors, so specific
+# derived animations (e.g. coordination-metric audits) may be force-added and
+# pushed deliberately; the raw SkillCorner files below never are.
 docs/figures/*.html
 
 # Local scratch
