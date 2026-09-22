@@ -19,25 +19,27 @@ from dci.sync import build_match_sync, window_sync_rate                   # noqa
 from dci.tension import build_match_tension, window_stability_rate        # noqa: E402
 from dci.windows import build_match_windows, line_with_velocity           # noqa: E402
 
-ELIGIBLE_SCREENS = ("full_length", "all_velocity_valid", "same_four_all_frames")
+ELIGIBLE_SCREENS = ("full_length", "all_velocity_valid", "persistent_core_four")
 
 
 def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
     """Structural + velocity screens defining an analysis-ready Phase 3 window."""
     keep = (windows.full_length & windows.all_velocity_valid
-           & windows.same_four_all_frames
+           & windows.persistent_core_four
            & ~windows.post_red_card_def & ~windows.post_red_card_opp)
     return windows[keep].reset_index(drop=True)
 
 
 def build_one(match_dir: Path) -> pd.DataFrame:
     """Return one match's eligible windows joined with sync and stability rates."""
-    windows = eligible_windows(build_match_windows(match_dir, phase_aligned=True))
+    prepared = line_with_velocity(match_dir)
+    _, line, line_vel = prepared
+    windows = eligible_windows(build_match_windows(
+        match_dir, phase_aligned=True, prepared=prepared))
     if windows.empty:
         return windows
 
-    _, line, _ = line_with_velocity(match_dir)
-    sync_flags = build_match_sync(match_dir)
+    sync_flags = build_match_sync(line_vel=line_vel)
     tension_flags = build_match_tension(match_dir, line, windows)
 
     w = window_sync_rate(windows, sync_flags)
@@ -66,6 +68,8 @@ def main():
         if not table.empty:
             tables.append(table)
 
+    if not tables:
+        raise RuntimeError("none of the selected matches produced eligible windows")
     rates = pd.concat(tables, ignore_index=True)
     out = Path(args.out) if args.out else (
         Path(__file__).resolve().parents[1] / "data" / "coordination_rates.parquet")
@@ -73,7 +77,7 @@ def main():
     rates.to_parquet(out, index=False)
 
     scored_sync = rates[rates.sync_eligible]
-    scored_stab = rates[rates.n_eligible_unit.gt(0)]
+    scored_stab = rates[rates.n_stab_eligible_unit.gt(0)]
     print(f"\n{len(rates):,} windows from {rates.match_id.nunique()} matches -> {out}")
     print(f"sync_rate_unit:  scored {len(scored_sync):,} "
          f"({len(scored_sync) / len(rates):.1%}), "

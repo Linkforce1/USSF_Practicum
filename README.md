@@ -63,6 +63,30 @@ notebook. Clear them again after any local run before committing:
 jupyter nbconvert --clear-output --inplace notebooks/phase1_adjacency.ipynb
 ```
 
+## Coordination metrics
+
+The reusable pipeline follows one shared set of detected line members and
+velocities through the Phase 3 windows and the two coordination components:
+
+- `SynchronizationRate` scores the three adjacent line pairs on every valid
+  frame. Two stationary defenders count as coordinated, a moving/stationary
+  mismatch does not, and two moving defenders use direction and speed
+  agreement. Joint-movement coverage is retained as a separate diagnostic.
+- `StabilityRate` scores how consistently all six line pairs maintain their
+  reference spacing. Reference tables can be supplied separately so a
+  calibration sample can score held-out matches.
+
+Build both rates for one or more matches with:
+
+```bash
+python3 scripts/build_coordination_rates.py --matches 853452
+python3 scripts/build_coordination_rates.py --all
+```
+
+The output is one row per eligible Phase 3 window. Synchronization counts use
+the `*_sync_*` namespace and stability counts use `*_stab_*`, preventing the
+two components from overwriting one another when joined.
+
 ## Data
 
 The `sporting/` folder holds the SkillCorner tracking data (per-match

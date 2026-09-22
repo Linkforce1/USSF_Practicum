@@ -5,6 +5,7 @@
 # via conda-forge's prebuilt binaries than via pip on macOS.
 
 pandas
+pyarrow                # parquet engine for pandas read_parquet/to_parquet
 numpy
 scipy
 matplotlib

@@ -5,15 +5,16 @@ each of the 6 pairwise distances among the back four has a "resting
 length" (its median distance over eligible, settled-defensive frames).
 Tension is the pair's deviation from that resting length, normalized by
 its own typical variability. StabRate is the share of eligible frames
-where a pair stays within a tolerance of its resting length.
+where a pair stays within a tolerance of its resting length; the unit rate
+pools eligible pair-frames over all six slot pairs.
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-from .adjacency import frame_keys
-from .windows import window_frames
+from .metrics import all_pairs
+from .windows import persistent_core_pair_mask, window_frames
 
 TENSION_TOLERANCE = 1.0    # tau: stability tolerance, in std-normalized units
 
@@ -26,34 +27,33 @@ def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
     membership/phase/red-card structure checks.
     """
     keep = (windows.full_length & windows.phase_primary
-           & windows.within_one_phase & windows.same_four_all_frames
+           & windows.within_one_phase & windows.persistent_core_four
            & ~windows.post_red_card_def & ~windows.post_red_card_opp)
     return windows.loc[keep]
 
 
 def pair_distances(line: pd.DataFrame) -> pd.DataFrame:
     """Compute all 6 pairwise distances among the back-four line players."""
-    keys = frame_keys(line)
-    ren = {c: c + "_a" for c in ("player_id", "xn", "yn", "slot")}
-    cols = keys + [c for c in ren if c in line.columns]
-    a = line[cols].rename(columns=ren)
-    b = line[cols].rename(columns={k: v.replace("_a", "_b") for k, v in ren.items()})
-
-    p = a.merge(b[keys + ["player_id_b", "xn_b", "yn_b", "slot_b"]], on=keys)
-    p = p[p.slot_a < p.slot_b].copy()
-    p["pair"] = p.slot_a.astype(str) + "-" + p.slot_b.astype(str)
+    required = {"xn", "yn"}
+    missing = required - set(line.columns)
+    if missing:
+        raise ValueError(f"line is missing required columns: {sorted(missing)}")
+    p = all_pairs(line, sorted(required))
+    p["pair"] = p.pair_slot
     p["d"] = np.hypot(p.xn_a - p.xn_b, p.yn_a - p.yn_b)
     return p
 
 
 def mark_eligible(pairs: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFrame:
     """Flag pair-frames that fall inside a structurally eligible window."""
-    elig = eligible_windows(windows)
+    elig = eligible_windows(windows).reset_index(drop=True)
     keys = ["match_id", "period_id", "def_team", "frame_id"]
-    frames = window_frames(elig)[keys].drop_duplicates()
-    frames["eligible"] = True
-    out = pairs.merge(frames, on=keys, how="left")
-    out["eligible"] = out.eligible.fillna(False)
+    identity = keys + ["player_id_a", "player_id_b"]
+    matched = pairs.merge(window_frames(elig), on=keys, how="inner")
+    matched = matched[persistent_core_pair_mask(elig, matched)]
+    eligible_pairs = matched[identity].drop_duplicates().assign(eligible=True)
+    out = pairs.merge(eligible_pairs, on=identity, how="left")
+    out["eligible"] = out.eligible.eq(True)
     return out
 
 
@@ -70,12 +70,19 @@ def tension(pairs_elig: pd.DataFrame, resting: pd.DataFrame,
     """T_ij(t): deviation from resting length, normalized by sigma_ij."""
     out = pairs_elig.merge(resting[list(group) + ["L", "sigma"]], on=list(group), how="left")
     out["T"] = (out.d - out.L) / out.sigma
+    out["reference_valid"] = (out.L.notna() & out.sigma.notna()
+                              & np.isfinite(out.sigma) & out.sigma.gt(0))
     return out
 
 
 def stability_flags(pairs_t: pd.DataFrame, tau: float = TENSION_TOLERANCE) -> pd.DataFrame:
     """S_ij(t): whether a pair is within tolerance of its resting length."""
     out = pairs_t.copy()
+    if tau <= 0:
+        raise ValueError("tau must be positive")
+    if "reference_valid" not in out:
+        out["reference_valid"] = out["T"].notna()
+    out["eligible"] = out.eligible & out.reference_valid
     out["stable"] = out.eligible & out["T"].abs().lt(tau)
     return out
 
@@ -106,16 +113,18 @@ def window_stability_rate(windows: pd.DataFrame, flags: pd.DataFrame) -> pd.Data
         out[f"stab_rate_{c}"] = wide[c].reindex(out.index)
 
     unit = r.groupby("_w").agg(n_eligible=("eligible", "sum"), n_stable=("stable", "sum"))
-    out["n_eligible_unit"] = unit.n_eligible.reindex(out.index).fillna(0).astype(int)
+    out["n_stab_eligible_unit"] = unit.n_eligible.reindex(out.index).fillna(0).astype(int)
     out["n_stable_unit"] = unit.n_stable.reindex(out.index).fillna(0).astype(int)
     out["stab_rate_unit"] = np.where(
-        out.n_eligible_unit.gt(0),
-        out.n_stable_unit / out.n_eligible_unit.replace(0, np.nan), np.nan)
+        out.n_stab_eligible_unit.gt(0),
+        out.n_stable_unit / out.n_stab_eligible_unit.replace(0, np.nan), np.nan)
     return out
 
 
 def build_match_tension(match_dir, line: pd.DataFrame, windows: pd.DataFrame,
-                        tau: float = TENSION_TOLERANCE) -> pd.DataFrame:
+                        tau: float = TENSION_TOLERANCE,
+                        resting: pd.DataFrame | None = None,
+                        group=("match_id", "def_team", "pair")) -> pd.DataFrame:
     """Return frame-level tension/stability flags for every pair in one match.
 
     Takes the already-built `line` (positions, from adjacency.defensive_line
@@ -124,5 +133,5 @@ def build_match_tension(match_dir, line: pd.DataFrame, windows: pd.DataFrame,
     detection aren't repeated for a match already processed by Phase 3/4.
     """
     pairs = mark_eligible(pair_distances(line), windows)
-    resting = resting_length(pairs)
-    return stability_flags(tension(pairs, resting), tau=tau)
+    reference = resting if resting is not None else resting_length(pairs, group=group)
+    return stability_flags(tension(pairs, reference, group=group), tau=tau)

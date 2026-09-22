@@ -13,6 +13,7 @@ channels:
 dependencies:
   - python=3.11
   - pandas
+  - pyarrow              # parquet engine for pandas read_parquet/to_parquet
   - numpy
   - scipy
   - matplotlib

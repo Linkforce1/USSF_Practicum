@@ -15,6 +15,9 @@ from .tracking import (attack_direction, defending_team, frame_rotation,
 
 WINDOW_FRAMES = 50
 PRIOR_PHASE_FRAMES = 50
+CORE_LINE_SIZE = 4
+MIN_CORE_FRAME_SHARE = 0.80
+MAX_REPLACEMENT_RUN_FRAMES = 10
 
 
 def residual_col(stat: str, level: float) -> str:
@@ -94,7 +97,7 @@ def phase_aligned_windows(line: pd.DataFrame, ph: pd.DataFrame,
     return candidate_windows(aligned, window_frames, ["phase_index"])
 
 
-def _window_frames(windows: pd.DataFrame) -> pd.DataFrame:
+def window_frames(windows: pd.DataFrame) -> pd.DataFrame:
     """Expand windows to one row per frame."""
     n = (windows.last_frame - windows.first_frame + 1).to_numpy(np.int64)
     starts = np.repeat(np.cumsum(n) - n, n)
@@ -108,10 +111,16 @@ def _window_frames(windows: pd.DataFrame) -> pd.DataFrame:
     })
 
 
-def _rows_by_window(windows: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
+def rows_by_window(windows: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
     """Attach window row labels to frame-level rows."""
     keys = ["match_id", "period_id", "def_team", "frame_id"]
-    return _window_frames(windows).merge(rows, on=keys, how="inner")
+    return window_frames(windows).merge(rows, on=keys, how="inner")
+
+
+# Backwards-compatible private names for the Phase 3 implementation and any
+# local notebooks written before these helpers became part of the public API.
+_window_frames = window_frames
+_rows_by_window = rows_by_window
 
 
 def _phase_class(label: pd.Series) -> np.ndarray:
@@ -179,15 +188,39 @@ def phase_columns(windows: pd.DataFrame, ph: pd.DataFrame,
     return out.drop(columns="_run_start")
 
 
-def membership_columns(windows: pd.DataFrame, line: pd.DataFrame) -> pd.DataFrame:
-    """Add defensive-line membership stability columns."""
+def _longest_run(hit: pd.Series, w: pd.Series) -> pd.Series:
+    """Return the longest consecutive True run per window."""
+    run = (hit.ne(hit.shift()) | w.ne(w.shift())).cumsum()
+    sizes = pd.DataFrame({"_w": w, "run": run})[hit.to_numpy()]
+    return sizes.groupby(["_w", "run"]).size().groupby("_w").max()
+
+
+def membership_columns(
+        windows: pd.DataFrame, line: pd.DataFrame,
+        min_core_frame_share: float = MIN_CORE_FRAME_SHARE,
+        max_replacement_run_frames: int = MAX_REPLACEMENT_RUN_FRAMES,
+) -> pd.DataFrame:
+    """Add strict and persistent-core line-membership diagnostics.
+
+    The persistent core is the four players detected in the line on the most
+    frames in a window.  It remains eligible when every core player appears on
+    at least ``min_core_frame_share`` of frames and any uninterrupted run with
+    a non-core replacement lasts no more than ``max_replacement_run_frames``.
+    ``same_four_all_frames`` is retained as the original strict diagnostic.
+    """
+    if not 0 < min_core_frame_share <= 1:
+        raise ValueError("min_core_frame_share must be in (0, 1]")
+    if max_replacement_run_frames < 0:
+        raise ValueError("max_replacement_run_frames must be non-negative")
+
     out = windows.reset_index(drop=True)
     keys = ["match_id", "period_id", "def_team", "frame_id"]
-    sets = (line.sort_values(keys + ["player_id"])
-                .assign(player_id=lambda d: d.player_id.astype(str))
+    members = (line[keys + ["player_id"]].drop_duplicates()
+               .assign(player_id=lambda d: d.player_id.astype(str)))
+    sets = (members.sort_values(keys + ["player_id"])
                 .groupby(keys, sort=False).player_id.agg("|".join)
                 .rename("_set").reset_index())
-    f = _rows_by_window(out, sets).sort_values(["_w", "frame_id"])
+    f = rows_by_window(out, sets).sort_values(["_w", "frame_id"])
     changed = f._set.ne(f._set.shift()) & f._w.eq(f._w.shift())
     g = f.assign(_chg=changed).groupby("_w")
     out["n_distinct_member_sets"] = (
@@ -197,13 +230,84 @@ def membership_columns(windows: pd.DataFrame, line: pd.DataFrame) -> pd.DataFram
     out["first_change_frame"] = (f[changed].groupby("_w").frame_id.min()
                                  .reindex(out.index).astype(float))
     out["same_four_all_frames"] = out.n_distinct_member_sets.eq(1)
+
+    wm = rows_by_window(out, members)
+    presence = (wm.groupby(["_w", "player_id"], as_index=False)
+                  .frame_id.nunique().rename(columns={"frame_id": "_present"})
+                  .sort_values(["_w", "_present", "player_id"],
+                               ascending=[True, False, True]))
+    presence["_rank"] = presence.groupby("_w").cumcount() + 1
+    core = presence[presence._rank.le(CORE_LINE_SIZE)].copy()
+
+    core_summary = core.groupby("_w").agg(
+        n_core_members=("player_id", "size"),
+        persistent_core_player_ids=("player_id", lambda x: "|".join(sorted(x))),
+        _min_core_frames=("_present", "min"),
+    )
+    out["n_core_members"] = (core_summary.n_core_members.reindex(out.index)
+                              .fillna(0).astype(int))
+    out["persistent_core_player_ids"] = (
+        core_summary.persistent_core_player_ids.reindex(out.index)
+    )
+    out["min_core_frame_share"] = (
+        core_summary._min_core_frames.reindex(out.index).fillna(0)
+        / out.n_frames.replace(0, np.nan)
+    ).fillna(0.0)
+
+    core_keys = core[["_w", "player_id"]].assign(_is_core=True)
+    marked = wm.merge(core_keys, on=["_w", "player_id"], how="left")
+    marked["_is_core"] = marked._is_core.eq(True)
+    out["n_noncore_player_frames"] = (
+        (~marked._is_core).groupby(marked._w).sum()
+        .reindex(out.index).fillna(0).astype(int)
+    )
+    noncore_frame = (~marked.groupby(["_w", "frame_id"])._is_core.all()
+                     ).rename("_has_noncore").reset_index()
+    noncore_frame = noncore_frame.sort_values(["_w", "frame_id"])
+    out["longest_replacement_run_frames"] = (
+        _longest_run(noncore_frame._has_noncore, noncore_frame._w)
+        .reindex(out.index).fillna(0).astype(int)
+    )
+    out["persistent_core_four"] = (
+        out.n_core_members.eq(CORE_LINE_SIZE)
+        & out.min_core_frame_share.ge(min_core_frame_share)
+        & out.longest_replacement_run_frames.le(max_replacement_run_frames)
+    )
     return out
+
+
+def persistent_core_pair_mask(windows: pd.DataFrame,
+                              pair_rows: pd.DataFrame) -> np.ndarray:
+    """Identify pair rows whose two players belong to the window's core four.
+
+    ``pair_rows`` must already have a ``_w`` column produced by
+    :func:`rows_by_window` or :func:`window_frames`.
+    """
+    required = {"_w", "player_id_a", "player_id_b"}
+    missing = required - set(pair_rows.columns)
+    if missing:
+        raise ValueError(f"pair_rows is missing required columns: {sorted(missing)}")
+    if "persistent_core_player_ids" not in windows:
+        raise ValueError("windows is missing persistent_core_player_ids")
+
+    ids = windows.persistent_core_player_ids.fillna("").str.split("|")
+    core = pd.DataFrame({
+        "_w": np.repeat(np.arange(len(windows)), ids.str.len()),
+        "player_id": ids.explode(ignore_index=True),
+    })
+    core = core[core.player_id.ne("")]
+    core_index = pd.MultiIndex.from_frame(core[["_w", "player_id"]])
+    a_index = pd.MultiIndex.from_arrays(
+        [pair_rows._w, pair_rows.player_id_a.astype(str)])
+    b_index = pd.MultiIndex.from_arrays(
+        [pair_rows._w, pair_rows.player_id_b.astype(str)])
+    return a_index.isin(core_index) & b_index.isin(core_index)
 
 
 def velocity_columns(windows: pd.DataFrame, line_vel: pd.DataFrame) -> pd.DataFrame:
     """Add window-level velocity quality columns."""
     out = windows.reset_index(drop=True)
-    r = _rows_by_window(out, line_vel)
+    r = rows_by_window(out, line_vel)
     missing = r.speed.isna() | r.velocity_valid.isna()
     r = r.assign(_missing=missing,
                  _invalid=missing | ~r.velocity_valid.eq(True),
@@ -220,7 +324,7 @@ def red_card_columns(windows: pd.DataFrame, rc: pd.DataFrame) -> pd.DataFrame:
     """Add defending-team and opponent red-card flags."""
     out = windows.reset_index(drop=True)
     flagged = rc.loc[rc.post_red_card.eq(True), ["match_id", "team_id", "frame_id"]]
-    wf = _window_frames(out).drop(columns="period_id")
+    wf = window_frames(out).drop(columns="period_id")
     hits = wf.merge(flagged, on=["match_id", "frame_id"], how="inner")
     is_def = hits.team_id.eq(hits.def_team)
     out["post_red_card_def"] = out.index.isin(hits.loc[is_def, "_w"])
@@ -228,19 +332,12 @@ def red_card_columns(windows: pd.DataFrame, rc: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _longest_run(hit: pd.Series, w: pd.Series) -> pd.Series:
-    """Return the longest consecutive True run per window."""
-    run = (hit.ne(hit.shift()) | w.ne(w.shift())).cumsum()
-    sizes = pd.DataFrame({"_w": w, "run": run})[hit.to_numpy()]
-    return sizes.groupby(["_w", "run"]).size().groupby("_w").max()
-
-
 def press_diagnostics(windows: pd.DataFrame, line_vel: pd.DataFrame,
                       levels=(3.0, 5.0, 8.0)) -> pd.DataFrame:
     """Add depth-spread and forward-residual diagnostics."""
     out = windows.reset_index(drop=True)
     keys = ["match_id", "period_id", "def_team", "frame_id"]
-    r = _rows_by_window(out, line_vel[keys + ["xn", "vxn"]])
+    r = rows_by_window(out, line_vel[keys + ["xn", "vxn"]])
     by_frame = r.groupby(["_w", "frame_id"]).xn
     k, total = by_frame.transform("size"), by_frame.transform("sum")
     r["resid"] = r.xn - (total - r.xn) / (k - 1)
@@ -270,9 +367,13 @@ def press_diagnostics(windows: pd.DataFrame, line_vel: pd.DataFrame,
     return out
 
 
-def build_match_windows(match_dir, n: int = 4,
-                        phase_aligned: bool = True) -> pd.DataFrame:
-    """Build the Phase 3 window table for one match."""
+def line_with_velocity(match_dir, n: int = 4):
+    """Return tracking, detected line positions, and line velocities.
+
+    This is the shared Phase 2/3 preparation boundary used by the window,
+    synchronization, and stability pipelines.  Keeping it public prevents
+    downstream metrics from independently rebuilding the defensive line.
+    """
     match_dir = Path(match_dir)
     tr = load_tracking(match_dir)
     gks = goalkeeper_ids(tr, match_dir)
@@ -286,8 +387,23 @@ def build_match_windows(match_dir, n: int = 4,
     vel = rotate_velocity(quality, rot.assign(match_id=match_dir.name))
     line_vel = line.merge(
         vel[["match_id", "frame_id", "player_id", "speed", "velocity_valid",
-             "velocity_anomaly", "vxn"]],
+             "velocity_anomaly", "vxn", "vyn"]],
         on=["match_id", "frame_id", "player_id"], how="left")
+    return tr, line, line_vel
+
+
+def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
+                        prepared=None) -> pd.DataFrame:
+    """Build the Phase 3 window table for one match.
+
+    ``prepared`` may be the ``(tracking, line, line_vel)`` tuple returned by
+    :func:`line_with_velocity`.  The coordination-rate builder uses this to
+    load and process each match once; callers that omit it retain the original
+    one-call API.
+    """
+    match_dir = Path(match_dir)
+    tr, line, line_vel = (line_with_velocity(match_dir, n=n)
+                          if prepared is None else prepared)
 
     phases = phase_intervals(match_dir)
     w = (phase_aligned_windows(line, phases) if phase_aligned
@@ -310,7 +426,7 @@ def funnel(windows: pd.DataFrame, screens=None) -> pd.DataFrame:
             ("all_velocity_valid",   "all_velocity_valid",   True),
             ("no_red_card_def",      "post_red_card_def",    False),
             ("no_red_card_opp",      "post_red_card_opp",    False),
-            ("same_four_all_frames", "same_four_all_frames", True),
+            ("persistent_core_four", "persistent_core_four", True),
         ]
     n = len(windows)
     share = (lambda k: k / n) if n else (lambda k: np.nan)
