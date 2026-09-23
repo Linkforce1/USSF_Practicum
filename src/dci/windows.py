@@ -10,14 +10,18 @@ from .adjacency import defensive_line
 from .eligibility import red_card_flags
 from .kinematics import player_velocity, rotate_velocity, velocity_quality
 from .phases import defending_intervals, phase_intervals
-from .tracking import (attack_direction, defending_team, frame_rotation,
-                       goalkeeper_ids, load_tracking, normalise_direction)
+from .tracking import (DEFENDING_TEAM_METHOD, attack_direction, defending_team,
+                       frame_rotation, goalkeeper_ids, load_tracking,
+                       normalise_direction)
 
 WINDOW_FRAMES = 50
+WINDOW_STRIDE_FRAMES = 10
 PRIOR_PHASE_FRAMES = 50
 CORE_LINE_SIZE = 4
 MIN_CORE_FRAME_SHARE = 0.80
 MAX_REPLACEMENT_RUN_FRAMES = 10
+MIN_DEFENDING_TEAM_SHARE = 0.80
+MIN_PRIMARY_PHASE_SHARE = 0.80
 
 
 def residual_col(stat: str, level: float) -> str:
@@ -65,6 +69,87 @@ def candidate_windows(line: pd.DataFrame,
     windows["full_length"] = windows.n_frames.eq(window_frames)
 
     return windows
+
+
+def rolling_windows(match_frames: pd.DataFrame, def_frames: pd.DataFrame,
+                    window_frames: int = WINDOW_FRAMES,
+                    stride_frames: int = WINDOW_STRIDE_FRAMES) -> pd.DataFrame:
+    """Build full-length rolling windows and assign their modal defender.
+
+    Windows restart at period boundaries and tracking gaps.  The defending
+    team's share uses the full requested window as its denominator, so frames
+    without a known possessor reduce coverage rather than disappearing.
+    """
+    if window_frames <= 0:
+        raise ValueError("window_frames must be positive")
+    if stride_frames <= 0:
+        raise ValueError("stride_frames must be positive")
+
+    keys = ["match_id", "period_id", "frame_id"]
+    frames = (match_frames[keys].drop_duplicates().sort_values(keys)
+              .reset_index(drop=True))
+    brk = (frames.frame_id.diff().ne(1)
+           | frames.match_id.ne(frames.match_id.shift())
+           | frames.period_id.ne(frames.period_id.shift()))
+    frames["segment_id"] = brk.cumsum()
+
+    rows = []
+    for segment_id, group in frames.groupby("segment_id", sort=False):
+        values = group.frame_id.to_numpy(np.int64)
+        for position in range(0, len(values) - window_frames + 1, stride_frames):
+            rows.append({
+                "match_id": group.match_id.iloc[0],
+                "period_id": group.period_id.iloc[0],
+                "segment_id": segment_id,
+                "window_in_segment": position // stride_frames,
+                "first_frame": values[position],
+                "last_frame": values[position + window_frames - 1],
+                "n_frames": window_frames,
+                "full_length": True,
+            })
+
+    columns = ["match_id", "period_id", "segment_id", "window_in_segment",
+               "first_frame", "last_frame", "n_frames", "full_length"]
+    out = pd.DataFrame(rows, columns=columns)
+    out.insert(0, "window_id", np.arange(1, len(out) + 1))
+    if out.empty:
+        out["def_team"] = pd.Series(dtype=def_frames.def_team.dtype)
+        out["defending_team_share"] = pd.Series(dtype=float)
+        out["defending_team_coverage"] = pd.Series(dtype=bool)
+        return out
+
+    n = out.n_frames.to_numpy(np.int64)
+    starts = np.repeat(np.cumsum(n) - n, n)
+    expanded = pd.DataFrame({
+        "_w": np.repeat(out.index.to_numpy(), n),
+        "match_id": np.repeat(out.match_id.to_numpy(), n),
+        "period_id": np.repeat(out.period_id.to_numpy(), n),
+        "frame_id": (np.repeat(out.first_frame.to_numpy(np.int64), n)
+                     + np.arange(n.sum()) - starts),
+    })
+    join = ["period_id", "frame_id"]
+    if "match_id" in def_frames:
+        join.insert(0, "match_id")
+    elif out.match_id.nunique() > 1:
+        raise ValueError("def_frames needs match_id when building multiple matches")
+    labelled = expanded.merge(
+        def_frames[join + ["def_team"]].drop_duplicates(),
+        on=join, how="inner")
+    counts = (labelled.groupby(["_w", "def_team"], as_index=False)
+              .frame_id.nunique().rename(columns={"frame_id": "_def_frames"}))
+    counts["_team_sort"] = counts.def_team.astype(str)
+    modal = (counts.sort_values(["_w", "_def_frames", "_team_sort"],
+                                ascending=[True, False, True])
+             .drop_duplicates("_w").set_index("_w"))
+    out["def_team"] = modal.def_team.reindex(out.index)
+    out["defending_team_share"] = (
+        modal._def_frames.reindex(out.index).fillna(0) / out.n_frames
+    )
+    out["defending_team_coverage"] = out.defending_team_share.ge(
+        MIN_DEFENDING_TEAM_SHARE)
+    out = out.dropna(subset=["def_team"]).copy()
+    out["def_team"] = out.def_team.astype(def_frames.def_team.dtype)
+    return out.reset_index(drop=True)
 
 
 def phase_aligned_windows(line: pd.DataFrame, ph: pd.DataFrame,
@@ -186,6 +271,68 @@ def phase_columns(windows: pd.DataFrame, ph: pd.DataFrame,
     out["phase_age_frames"] = out.first_frame - start
     out["prior_phase_5s"] = out.phase_age_frames.ge(prior_frames)
     return out.drop(columns="_run_start")
+
+
+def phase_coverage_columns(
+        windows: pd.DataFrame, ph: pd.DataFrame,
+        min_primary_share: float = MIN_PRIMARY_PHASE_SHARE,
+) -> pd.DataFrame:
+    """Add frame-weighted primary defensive-phase coverage to each window."""
+    if not 0 < min_primary_share <= 1:
+        raise ValueError("min_primary_share must be in (0, 1]")
+
+    added = ["primary_phase_frames", "primary_phase_share",
+             "primary_phase_coverage", "dominant_primary_phase"]
+    out = windows.drop(columns=added, errors="ignore").reset_index(drop=True)
+    wf = window_frames(out)
+    labelled = []
+    primary = {"low_block", "medium_block", "high_block"}
+
+    for (match, period, def_team), group in wf.groupby(
+            ["match_id", "period_id", "def_team"], sort=False):
+        sub = ph[ph.match_id.eq(match)] if "match_id" in ph else ph
+        if "period" in sub:
+            sub = sub[sub.period.eq(period)]
+        sub = defending_intervals(sub, def_team)
+        if sub.empty:
+            continue
+        intervals = pd.IntervalIndex.from_arrays(
+            sub.fs.to_numpy(), sub.fe.to_numpy(), closed="both")
+        index = intervals.get_indexer(group.frame_id.to_numpy())
+        hit = index >= 0
+        if not hit.any():
+            continue
+        labelled.append(pd.DataFrame({
+            "_w": group._w.to_numpy()[hit],
+            "phase": sub.phase.to_numpy()[index[hit]],
+        }))
+
+    labels = (pd.concat(labelled, ignore_index=True) if labelled else
+              pd.DataFrame(columns=["_w", "phase"]))
+    labels["_primary"] = labels.phase.isin(primary)
+    counts = labels.groupby("_w")._primary.sum()
+    out["primary_phase_frames"] = (
+        counts.reindex(out.index).fillna(0).astype(int))
+    out["primary_phase_share"] = (
+        out.primary_phase_frames / out.n_frames.replace(0, np.nan)
+    ).fillna(0.0)
+    out["primary_phase_coverage"] = out.primary_phase_share.ge(
+        min_primary_share)
+
+    phase_counts = (labels[labels._primary]
+                    .groupby(["_w", "phase"]).size().rename("_frames")
+                    .reset_index().sort_values(
+                        ["_w", "_frames", "phase"],
+                        ascending=[True, False, True]))
+    dominant = phase_counts.drop_duplicates("_w").set_index("_w").phase
+    out["dominant_primary_phase"] = dominant.reindex(out.index)
+    use_dominant = out.dominant_primary_phase.notna()
+    out.loc[use_dominant, "phase"] = out.loc[
+        use_dominant, "dominant_primary_phase"]
+    out["phase_class"] = _phase_class(out.phase)
+    out["phase_primary"] = out.phase_class.eq("primary")
+    out["phase_secondary"] = out.phase_class.eq("secondary")
+    return out
 
 
 def _longest_run(hit: pd.Series, w: pd.Series) -> pd.Series:
@@ -378,7 +525,7 @@ def line_with_velocity(match_dir, n: int = 4):
     tr = load_tracking(match_dir)
     gks = goalkeeper_ids(tr, match_dir)
     dirs = attack_direction(tr, gks)
-    def_frames = defending_team(tr)
+    def_frames = defending_team(tr, match_dir)
     rot = frame_rotation(dirs, def_frames)
     line = defensive_line(normalise_direction(tr, rot), def_frames, gks, n=n)
     line["match_id"] = match_dir.name
@@ -396,6 +543,11 @@ def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
                         prepared=None) -> pd.DataFrame:
     """Build the Phase 3 window table for one match.
 
+    The analysis path (``phase_aligned=True``) now uses 50-frame rolling
+    windows with a 10-frame stride.  The argument name is retained for API
+    compatibility; ``False`` still returns the legacy non-overlapping
+    possession-segment candidates used by the audit notebook.
+
     ``prepared`` may be the ``(tracking, line, line_vel)`` tuple returned by
     :func:`line_with_velocity`.  The coordination-rate builder uses this to
     load and process each match once; callers that omit it retain the original
@@ -406,15 +558,22 @@ def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
                           if prepared is None else prepared)
 
     phases = phase_intervals(match_dir)
-    w = (phase_aligned_windows(line, phases) if phase_aligned
-         else candidate_windows(line))
+    if phase_aligned:
+        match_frames = tr[["match_id", "period_id", "frame_id"]]
+        w = rolling_windows(match_frames, defending_team(tr, match_dir))
+    else:
+        w = candidate_windows(line)
+        w["defending_team_share"] = 1.0
+        w["defending_team_coverage"] = True
     w = phase_columns(w, phases,
                       tr[["match_id", "period_id", "frame_id"]])
-    if phase_aligned and len(w):
-        assert w.phase_primary.all() and w.within_one_phase.all()
+    w = phase_coverage_columns(w, phases)
     w = membership_columns(w, line)
     w = velocity_columns(w, line_vel)
     w = red_card_columns(w, red_card_flags(tr))
+    # Persist the label-generation version so stale pre-reconciliation caches
+    # are automatically rejected by downstream notebooks.
+    w["defending_team_method"] = DEFENDING_TEAM_METHOD
     return press_diagnostics(w, line_vel)
 
 
@@ -423,6 +582,8 @@ def funnel(windows: pd.DataFrame, screens=None) -> pd.DataFrame:
     if screens is None:
         screens = [
             ("full_length",          "full_length",          True),
+            ("defending_team_share", "defending_team_coverage", True),
+            ("primary_phase_share",  "primary_phase_coverage", True),
             ("all_velocity_valid",   "all_velocity_valid",   True),
             ("no_red_card_def",      "post_red_card_def",    False),
             ("no_red_card_opp",      "post_red_card_opp",    False),

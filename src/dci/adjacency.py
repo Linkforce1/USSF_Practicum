@@ -67,7 +67,7 @@ def detect(match_dir, n: int = 4):
     tr = load_tracking(match_dir)
     gks = goalkeeper_ids(tr, match_dir)
     dirs = attack_direction(tr, gks)
-    dfm = defending_team(tr)
+    dfm = defending_team(tr, match_dir)
     trn = normalise_direction(tr, frame_rotation(dirs, dfm))
     line = defensive_line(trn, dfm, gks, n=n)
     line["match_id"] = Path(match_dir).name

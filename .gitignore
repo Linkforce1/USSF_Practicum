@@ -2,7 +2,7 @@
 .env
 .env.example
 
-# Project-management docs (kept local only, not pushed)
+# Project-management docs 
 *.pdf
 *.docx
 SETUP.md
@@ -41,3 +41,6 @@ tests
 
 # Derived window tables (built from tracking) -- never push
 data/
+
+*.gif
+*.html

@@ -11,14 +11,57 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .adjacency import detect
+from .adjacency import defensive_line, detect
 from .animate import PITCH_L, PITCH_W, team_names
+from .kinematics import player_velocity, rotate_velocity, velocity_quality
 from .sync import build_match_sync
-from .tracking import load_ball, position_map
+from .tracking import (attack_direction, frame_rotation, goalkeeper_ids,
+                       load_ball, load_tracking, normalise_direction,
+                       position_map)
 from .windows import line_with_velocity
 
 
-def build_window_sync_animation(match_dir, window, out_path, n=4, sync_flags=None):
+def fixed_team_line_with_velocity(match_dir, def_team, n=4, tracking=None):
+    """Build one selected team's backline on every available match frame.
+
+    This animation-specific path deliberately ignores frame-level
+    ``ball_owning_team_id``.  It is useful when a provider ownership label
+    flickers during an otherwise continuous attacking phase.  The research
+    pipeline keeps using :func:`dci.tracking.defending_team` unchanged.
+    """
+    match_dir = Path(match_dir)
+    tr = load_tracking(match_dir) if tracking is None else tracking
+    teams = tr.team_id.dropna().unique()
+    try:
+        requested = float(def_team)
+        matches = [team for team in teams if float(team) == requested]
+    except (TypeError, ValueError):
+        matches = [team for team in teams if str(team) == str(def_team)]
+    if not matches:
+        raise ValueError(f"Team {def_team} is not present in match {match_dir.name}")
+    def_team = matches[0]
+
+    fixed_frames = tr[["frame_id", "period_id"]].drop_duplicates().copy()
+    fixed_frames["def_team"] = def_team
+    gks = goalkeeper_ids(tr, match_dir)
+    dirs = attack_direction(tr, gks)
+    rot = frame_rotation(dirs, fixed_frames)
+    trn = normalise_direction(tr, rot)
+    line = defensive_line(trn, fixed_frames, gks, n=n)
+    line["match_id"] = match_dir.name
+
+    quality = velocity_quality(player_velocity(tr))
+    vel = rotate_velocity(quality, rot.assign(match_id=match_dir.name))
+    line_vel = line.merge(
+        vel[["match_id", "frame_id", "player_id", "speed",
+             "velocity_valid", "velocity_anomaly", "vxn", "vyn"]],
+        on=["match_id", "frame_id", "player_id"], how="left",
+    )
+    return tr, trn, line, line_vel
+
+
+def build_window_sync_animation(match_dir, window, out_path, n=4,
+                                sync_flags=None, fixed_team=False):
     """Render one eligible Phase 3/4 window with the backline connector colored
     per adjacent pair by its frame-level `in_sync` state, and a static readout
     of the window's `sync_rate_unit`.
@@ -26,16 +69,24 @@ def build_window_sync_animation(match_dir, window, out_path, n=4, sync_flags=Non
     ``window`` is a row (Series or dict) from :func:`dci.sync.window_sync_rate`
     output -- it must carry ``def_team``, ``first_frame``, ``last_frame``, and
     the ``sync_rate_unit``/``n_sync_eligible_unit``/``n_in_sync_unit`` columns.
+    With ``fixed_team=True``, ``def_team`` is followed throughout the interval
+    even when the provider's frame-level possession label changes.
     Unlike :func:`dci.animate.build_animation`, the frame range is exactly the
     window (no padding, no possession context) since the point is to audit
     one scored unit, not the surrounding play.
     """
     match_dir = Path(match_dir)
-    line, ctx = detect(match_dir, n=n)[0::2]
-    trn, ball = ctx["tracking"], load_ball(match_dir)
+    def_team = window["def_team"]
+    if fixed_team:
+        _, trn, line, line_vel = fixed_team_line_with_velocity(
+            match_dir, def_team, n=n)
+    else:
+        line, ctx = detect(match_dir, n=n)[0::2]
+        trn = ctx["tracking"]
+        line_vel = None
+    ball = load_ball(match_dir)
     pos = position_map(match_dir).set_index("player_id").position.to_dict()
 
-    def_team = window["def_team"]
     fs, fe = int(window["first_frame"]), int(window["last_frame"])
     scope = line[(line.frame_id >= fs) & (line.frame_id <= fe)
                 & (line.def_team == def_team)]
@@ -45,7 +96,8 @@ def build_window_sync_animation(match_dir, window, out_path, n=4, sync_flags=Non
                          f"between frames {fs} and {fe}")
 
     if sync_flags is None:
-        _, _, line_vel = line_with_velocity(match_dir, n=n)
+        if line_vel is None:
+            _, _, line_vel = line_with_velocity(match_dir, n=n)
         sync_flags = build_match_sync(line_vel=line_vel)
     sf = sync_flags[(sync_flags.def_team == def_team)
                     & (sync_flags.frame_id >= fs) & (sync_flags.frame_id <= fe)]
@@ -167,6 +219,7 @@ _WINDOW_TEMPLATE = r"""<!doctype html>
 
  <div class="controls">
   <button id="play">Play</button>
+  <button id="reset" class="sec">Reset</button>
   <button id="step-" class="sec">&#8592; Frame</button>
   <button id="step+" class="sec">Frame &#8594;</button>
   <input type="range" id="slider" min="0" value="0" step="1" aria-label="Frame">
@@ -268,11 +321,14 @@ function play(){
   stop(); playBtn.textContent="Pause";
   const ms = 100 * parseFloat(speedSel.value);
   timer = setInterval(()=>{
-    if(i >= DATA.length-1){ stop(); status.innerHTML='<span class="end">end of possession</span>'; return; }
+    if(i >= DATA.length-1){ stop(); status.innerHTML='<span class="end">end of sequence</span>'; return; }
     render(++i);
   }, ms);
 }
 playBtn.onclick = ()=>{ timer ? stop() : play(); };
+document.getElementById("reset").onclick = ()=>{
+  stop(); status.textContent=""; i=0; render(i);
+};
 speedSel.onchange = ()=>{ if(timer){ stop(); play(); } };
 slider.oninput = ()=>{ stop(); status.textContent=""; i=+slider.value; render(i); };
 document.getElementById("step-").onclick = ()=>{ stop(); i=Math.max(0,i-1); render(i); };

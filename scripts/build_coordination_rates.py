@@ -19,12 +19,17 @@ from dci.sync import build_match_sync, window_sync_rate                   # noqa
 from dci.tension import build_match_tension, window_stability_rate        # noqa: E402
 from dci.windows import build_match_windows, line_with_velocity           # noqa: E402
 
-ELIGIBLE_SCREENS = ("full_length", "all_velocity_valid", "persistent_core_four")
+ELIGIBLE_SCREENS = ("full_length", "defending_team_coverage",
+                    "primary_phase_coverage", "all_velocity_valid",
+                    "persistent_core_four")
 
 
 def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
     """Structural + velocity screens defining an analysis-ready Phase 3 window."""
-    keep = (windows.full_length & windows.all_velocity_valid
+    keep = (windows.full_length
+           & windows.defending_team_coverage
+           & windows.primary_phase_coverage
+           & windows.all_velocity_valid
            & windows.persistent_core_four
            & ~windows.post_red_card_def & ~windows.post_red_card_opp)
     return windows[keep].reset_index(drop=True)

@@ -26,8 +26,10 @@ def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
     funnel this omits the velocity-validity screen and keeps the
     membership/phase/red-card structure checks.
     """
-    keep = (windows.full_length & windows.phase_primary
-           & windows.within_one_phase & windows.persistent_core_four
+    keep = (windows.full_length
+           & windows.defending_team_coverage
+           & windows.primary_phase_coverage
+           & windows.persistent_core_four
            & ~windows.post_red_card_def & ~windows.post_red_card_opp)
     return windows.loc[keep]
 
@@ -102,6 +104,7 @@ def window_stability_rate(windows: pd.DataFrame, flags: pd.DataFrame) -> pd.Data
     keys = ["match_id", "period_id", "def_team", "frame_id"]
     wf = window_frames(out)
     r = wf.merge(flags, on=keys, how="inner")
+    r = r[persistent_core_pair_mask(out, r)]
 
     per_pair = (r.groupby(["_w", "pair"])
                  .agg(n_eligible=("eligible", "sum"), n_stable=("stable", "sum"))

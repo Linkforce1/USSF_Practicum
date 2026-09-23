@@ -57,6 +57,7 @@
 
  <div class="controls">
   <button id="play">Play</button>
+  <button id="reset" class="sec">Reset</button>
   <button id="step-" class="sec">&#8592; Frame</button>
   <button id="step+" class="sec">Frame &#8594;</button>
   <input type="range" id="slider" min="0" value="0" step="1" aria-label="Frame">
@@ -158,11 +159,14 @@ function play(){
   stop(); playBtn.textContent="Pause";
   const ms = 100 * parseFloat(speedSel.value);
   timer = setInterval(()=>{
-    if(i >= DATA.length-1){ stop(); status.innerHTML='<span class="end">end of possession</span>'; return; }
+    if(i >= DATA.length-1){ stop(); status.innerHTML='<span class="end">end of sequence</span>'; return; }
     render(++i);
   }, ms);
 }
 playBtn.onclick = ()=>{ timer ? stop() : play(); };
+document.getElementById("reset").onclick = ()=>{
+  stop(); status.textContent=""; i=0; render(i);
+};
 speedSel.onchange = ()=>{ if(timer){ stop(); play(); } };
 slider.oninput = ()=>{ stop(); status.textContent=""; i=+slider.value; render(i); };
 document.getElementById("step-").onclick = ()=>{ stop(); i=Math.max(0,i-1); render(i); };

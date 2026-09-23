@@ -110,7 +110,7 @@ def build_match_pair_frames(match_dir, n: int = 4) -> pd.DataFrame:
     tr = load_tracking(match_dir)
     gks = goalkeeper_ids(tr, match_dir)
     dirs = attack_direction(tr, gks)
-    def_frames = defending_team(tr)
+    def_frames = defending_team(tr, match_dir)
     rot = frame_rotation(dirs, def_frames)
     tr_norm = normalise_direction(tr, rot)
 

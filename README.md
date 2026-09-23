@@ -68,6 +68,10 @@ jupyter nbconvert --clear-output --inplace notebooks/phase1_adjacency.ipynb
 The reusable pipeline follows one shared set of detected line members and
 velocities through the Phase 3 windows and the two coordination components:
 
+Phase 3 analysis windows are 50 frames (5 seconds at 10 FPS), advanced with a
+10-frame stride. A window must contain the same modal defending team on at
+least 80% of frames and a primary defensive phase on at least 80% of frames.
+
 - `SynchronizationRate` scores the three adjacent line pairs on every valid
   frame. Two stationary defenders count as coordinated, a moving/stationary
   mismatch does not, and two moving defenders use direction and speed
