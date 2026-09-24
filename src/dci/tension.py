@@ -1,12 +1,13 @@
 """Phase 5: spatial stability (tension) rate between adjacent defenders.
 
 Implements the spatial-tension definition from the research proposal:
-each of the 6 pairwise distances among the back four has a "resting
+each of the 3 adjacent-pair distances among the back four (the same pairs as
+sync rate: LB-LCB, LCB-RCB, RCB-RB) has a "resting
 length" (its median distance over eligible, settled-defensive frames).
 Tension is the pair's deviation from that resting length, normalized by
 its own typical variability. StabRate is the share of eligible frames
 where a pair stays within a tolerance of its resting length; the unit rate
-pools eligible pair-frames over all six slot pairs.
+pools eligible pair-frames over the three adjacent slot pairs.
 """
 from __future__ import annotations
 
@@ -35,12 +36,12 @@ def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
 
 
 def pair_distances(line: pd.DataFrame) -> pd.DataFrame:
-    """Compute all 6 pairwise distances among the back-four line players."""
+    """Compute the 3 adjacent-pair distances among the back-four line players."""
     required = {"xn", "yn"}
     missing = required - set(line.columns)
     if missing:
         raise ValueError(f"line is missing required columns: {sorted(missing)}")
-    p = all_pairs(line, sorted(required))
+    p = all_pairs(line, sorted(required)).query("adjacent").reset_index(drop=True)
     p["pair"] = p.pair_slot
     p["d"] = np.hypot(p.xn_a - p.xn_b, p.yn_a - p.yn_b)
     return p
@@ -99,7 +100,7 @@ def pair_stability_rate(flags: pd.DataFrame,
 
 
 def window_stability_rate(windows: pd.DataFrame, flags: pd.DataFrame) -> pd.DataFrame:
-    """Attach per-window StabRate_ij (each of the 6 pairs) and StabRate_unit."""
+    """Attach per-window StabRate_ij (each of the 3 adjacent pairs) and StabRate_unit."""
     out = windows.reset_index(drop=True)
     keys = ["match_id", "period_id", "def_team", "frame_id"]
     wf = window_frames(out)
