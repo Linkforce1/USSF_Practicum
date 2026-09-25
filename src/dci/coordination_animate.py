@@ -248,6 +248,7 @@ def build_sequence_animation(seq, out_path, as_played=True):
 
     starts = wins.first_frame.to_numpy() if len(wins) else np.array([], dtype=int)
     ends = wins.last_frame.to_numpy() if len(wins) else np.array([], dtype=int)
+    ok = wins.eligible.to_numpy(dtype=bool) if len(wins) else np.array([], dtype=bool)
 
     payload = []
     for f in frames:
@@ -258,7 +259,7 @@ def build_sequence_animation(seq, out_path, as_played=True):
         players = [{
             "id": r.player_id,
             "x": round(float(r.x if as_played else r.xn), 2),
-            "y": round(float(r.y if as_played else r.yn), 2),
+            "y": round(-float(r.y if as_played else r.yn), 2),   # SVG y points down
             "d": int(r.team_id == team),
             "l": lids.index(r.player_id) if r.player_id in lids else -1,
             "p": pos.get(r.player_id, ""),
@@ -269,15 +270,18 @@ def build_sequence_animation(seq, out_path, as_played=True):
         stab = [bool(stab_pairs[f"{a}-{b}"]) if f"{a}-{b}" in stab_pairs else None
                 for a, b in zip(slots, slots[1:])]
         b = bl.loc[f] if f in bl.index else None
-        # trailing window: the most recently completed one; the first window
-        # is shown from the start until it completes
-        done = int(np.searchsorted(ends, f, side="right")) - 1
-        if len(wins) and done < 0 and f >= starts[0]:
-            done = 0
+        # a newly entered eligible window takes over at once; an eligible
+        # window keeps its rate until its own 50 frames are over, even if the
+        # windows starting after it are ineligible
+        inside = (starts <= f) & (f <= ends)
+        pick = np.flatnonzero(inside & ok)
+        if not len(pick):
+            pick = np.flatnonzero(inside)
+        done = int(pick[-1]) if len(pick) else -1
         payload.append({
             "f": int(f), "pl": players, "sync": sync, "stab": stab,
             "w": done if done >= 0 else None,
-            "b": [round(float(b.ball_x) * s, 2), round(float(b.ball_y) * s, 2)]
+            "b": [round(float(b.ball_x) * s, 2), round(-float(b.ball_y) * s, 2)]
                  if b is not None and np.isfinite(b.ball_x) else None,
         })
 
@@ -404,7 +408,7 @@ _WINDOW_TEMPLATE = r"""<!doctype html>
   <span id="status"></span>
  </div>
  <p class="hint">Pitch shown as played (raw tracking orientation).
-  The rate shown is for the most recently completed 50-frame window (windows overlap, stepping 10 frames; the first window is shown until it completes);
+  The rate shown is for the latest eligible 50-frame window containing the current frame (windows overlap, stepping 10 frames; a new eligible window takes over as soon as it starts and keeps its rate until its 50 frames end);
   greyed boxes are ineligible windows &mdash; click a box to jump to it.
   Sync view draws the 3 adjacent pairs as solid lines; stability view draws the same 3 pairs as dashed lines.
   Arrow keys step one frame, space toggles play, R resets. Playback stops at the end &mdash; it does not loop.</p>
