@@ -7,7 +7,7 @@ Typical use::
     seq = prepare_sequence(match_dir, frame_start, frame_end, def_team_id=2331)
     build_sequence_animation(seq, "docs/figures/out.html")
 
-Rates are scored on consecutive non-overlapping 50-frame windows (0-49, 50-99, ...)
+Rates are scored on 50-frame windows with a 10-frame stride (0-49, 10-59, ...)
 cut from the requested interval, using the same functions and the same eligibility
 screens (:mod:`dci.coordination_eligibility`) as the research pipeline. Stability
 uses the match-wide resting lengths so windows are scored against the same
@@ -101,7 +101,7 @@ def _same_team(series, team):
 
 
 def prepare_sequence(match_dir, frame_start, frame_end, def_team_id=None, n=4):
-    """Score every non-overlapping 50-frame window in a frame interval.
+    """Score every 50-frame window (10-frame stride) in a frame interval.
 
     ``def_team_id=None`` follows the team that defends most often in the
     interval; otherwise the given team is followed throughout.  Returns a dict
@@ -144,7 +144,7 @@ def prepare_sequence(match_dir, frame_start, frame_end, def_team_id=None, n=4):
     resting = resting_length(mark_eligible(pairs, match_windows))
     sync_all = build_match_sync(line_vel=line_vel)
 
-    windows = rolling_windows(frame_rows, def_frames, stride_frames=WINDOW_FRAMES)
+    windows = rolling_windows(frame_rows, def_frames)
     if not windows.empty:
         phases = phase_intervals(match_dir)
         mf = tracking[["match_id", "period_id", "frame_id"]]
@@ -215,7 +215,7 @@ def _num(x, digits=3):
     return None if pd.isna(x) else round(float(x), digits)
 
 
-def build_sequence_animation(seq, out_path):
+def build_sequence_animation(seq, out_path, as_played=True):
     """Write the self-contained HTML animation for a prepared sequence.
 
     Pitch connectors switch between a sync view (3 adjacent pairs) and a
@@ -251,14 +251,14 @@ def build_sequence_animation(seq, out_path):
 
     payload = []
     for f in frames:
-        s = float(sign.get(f, 1))
+        s = 1.0 if as_played else float(sign.get(f, 1))
         ff = tr[tr.frame_id == f]
         lset = line_sets[f]
         lids, slots = list(lset.player_id), list(lset.slot)
         players = [{
             "id": r.player_id,
-            "x": round(float(r.xn), 2),
-            "y": round(float(r.yn), 2),
+            "x": round(float(r.x if as_played else r.xn), 2),
+            "y": round(float(r.y if as_played else r.yn), 2),
             "d": int(r.team_id == team),
             "l": lids.index(r.player_id) if r.player_id in lids else -1,
             "p": pos.get(r.player_id, ""),
@@ -269,10 +269,11 @@ def build_sequence_animation(seq, out_path):
         stab = [bool(stab_pairs[f"{a}-{b}"]) if f"{a}-{b}" in stab_pairs else None
                 for a, b in zip(slots, slots[1:])]
         b = bl.loc[f] if f in bl.index else None
-        # windows are non-overlapping, so at most one contains this frame
-        done = int(np.searchsorted(starts, f, side="right")) - 1
-        if done >= 0 and f > ends[done]:
-            done = -1
+        # trailing window: the most recently completed one; the first window
+        # is shown from the start until it completes
+        done = int(np.searchsorted(ends, f, side="right")) - 1
+        if len(wins) and done < 0 and f >= starts[0]:
+            done = 0
         payload.append({
             "f": int(f), "pl": players, "sync": sync, "stab": stab,
             "w": done if done >= 0 else None,
@@ -282,7 +283,7 @@ def build_sequence_animation(seq, out_path):
 
     win_payload = [{
         "f0": int(r.first_frame), "f1": int(r.last_frame),
-        "ok": bool(r.eligible), "why": r.reason or "",
+        "ok": bool(r.eligible),
         "phase": r.phase if isinstance(r.phase, str) else "",
         "sr": _num(r.sync_rate_unit), "ns": _int(r.n_in_sync_unit),
         "nse": _int(r.n_sync_eligible_unit),
@@ -349,7 +350,6 @@ _WINDOW_TEMPLATE = r"""<!doctype html>
  .readout .off{color:var(--faint)}
  .readout .row{display:flex;justify-content:space-between;gap:14px;align-items:baseline}
  .readout .row b{display:inline;font-size:17px}
- .readout .why{max-width:210px;white-space:normal;font-size:11.5px}
  .seg{display:inline-flex;border:1px solid var(--defedge);border-radius:3px;overflow:hidden}
  .seg button{border:0;border-radius:0;background:transparent;color:var(--line);padding:9px 14px}
  .seg button.on{background:var(--line);color:#fff}
@@ -403,9 +403,9 @@ _WINDOW_TEMPLATE = r"""<!doctype html>
   <span><i style="background:var(--ball)"></i>ball</span>
   <span id="status"></span>
  </div>
- <p class="hint">Own goal is always on the <strong>left</strong>; the defending team attacks right.
-  The rate shown is for the 50-frame window containing the current frame (windows are consecutive and non-overlapping);
-  greyed boxes fail an eligibility screen &mdash; hover for the reason, click to jump.
+ <p class="hint">Pitch shown as played (raw tracking orientation).
+  The rate shown is for the most recently completed 50-frame window (windows overlap, stepping 10 frames; the first window is shown until it completes);
+  greyed boxes are ineligible windows &mdash; click a box to jump to it.
   Sync view draws the 3 adjacent pairs as solid lines; stability view draws the same 3 pairs as dashed lines.
   Arrow keys step one frame, space toggles play, R resets. Playback stops at the end &mdash; it does not loop.</p>
 </div>
@@ -448,14 +448,14 @@ WINS.forEach((W,j)=>{
   const d = document.createElement("div");
   d.className = "box" + (W.ok ? "" : " off");
   d.title = "frames " + W.f0 + "-" + W.f1 + (W.ok
-    ? " | SR " + pct(W.sr) + " | StabRate " + pct(W.st) : " | ineligible: " + (W.why || "not scored"));
+    ? " | SR " + pct(W.sr) + " | StabRate " + pct(W.st) : " | ineligible");
   d.onclick = ()=>{ const k = DATA.findIndex(fr=>fr.f >= W.f1); stop(); status.textContent = "";
     i = k < 0 ? DATA.length-1 : k; render(i); };
   strip.appendChild(d);
 });
 document.getElementById("stripnote").textContent = WINS.length
   ? WINS.filter(W=>W.ok).length + " of " + WINS.length + " windows eligible (each box = one "
-    + META.window + "-frame window, non-overlapping)"
+    + META.window + "-frame window, stepping 10 frames)"
   : "Interval is shorter than one " + META.window + "-frame window: no rates scored.";
 
 function setView(v){
@@ -521,8 +521,7 @@ function showWindow(w){
   }
   const W = WINS[w], hdr = "window " + W.f0 + "&ndash;" + W.f1 + (W.phase ? " &middot; " + W.phase : "");
   if(!W.ok){
-    ro.innerHTML = '<span class="off">' + hdr + '<br><b class="off">ineligible</b><span class="why">'
-      + (W.why || "not scored") + '</span></span>';
+    ro.innerHTML = '<span class="off">' + hdr + '<br><b class="off">ineligible</b></span>';
     return;
   }
   ro.innerHTML = hdr + (view === "sync"
