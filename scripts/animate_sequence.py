@@ -11,13 +11,9 @@ import argparse
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from dci.coordination_animate import (build_sequence_animation,   # noqa: E402
-                                      prepare_sequence)
-from dci.paths import data_root                                    # noqa: E402
+from dci.coordination_animate import render_match_animation       # noqa: E402
 
 
 def main():
@@ -32,23 +28,22 @@ def main():
     ap.add_argument("--out", default=None, help="output html path")
     args = ap.parse_args()
 
-    seq = prepare_sequence(data_root() / args.match, args.start, args.end,
-                           def_team_id=args.team, n=args.n)
-    team = seq["def_team"]
-    team_label = str(int(team)) if float(team).is_integer() else str(team)
-    out = Path(args.out) if args.out else (
-        ROOT / "docs" / "figures" / f"coord_{args.match}_{team_label}_{args.start}_{args.end}.html")
-    path, n_frames = build_sequence_animation(seq, out)
-
-    w = seq["windows"]
+    result = render_match_animation(
+        args.match,
+        args.start,
+        args.end,
+        def_team_id=args.team,
+        n=args.n,
+        out_path=args.out,
+    )
+    w = result.windows
     if len(w):
-        with pd.option_context("display.width", 200, "display.max_rows", 200):
-            print(w[["first_frame", "last_frame", "phase", "eligible", "reason",
-                     "sync_rate_unit", "stab_rate_unit"]].round(3).to_string(index=False))
+        print(result.window_table().to_string(index=False))
         print(f"\n{int(w.eligible.sum())} of {len(w)} windows eligible")
     else:
         print("interval shorter than one 50-frame window: no rates scored")
-    print(f"{n_frames} frames ({n_frames / 10:.1f}s) -> {path}")
+    print(f"{result.displayed_frames} frames "
+          f"({result.displayed_frames / 10:.1f}s) -> {result.path}")
 
 
 if __name__ == "__main__":

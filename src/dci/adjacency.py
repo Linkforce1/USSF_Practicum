@@ -1,13 +1,9 @@
 """Detect the deepest N defending outfielders and their adjacent pairs per frame.
 Coordinates are expected in the defending team's normalized frame."""
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-from .tracking import (load_tracking, normalise_direction, defending_team,
-                       goalkeeper_ids, all_goalkeepers, attack_direction,
-                       frame_rotation)
+from .tracking import all_goalkeepers
 
 FRAME_KEYS = ("match_id", "period_id", "def_team", "frame_id")
 
@@ -64,15 +60,17 @@ def adjacent_pairs(line: pd.DataFrame) -> pd.DataFrame:
 
 def detect(match_dir, n: int = 4):
     """Load one match and return its line, adjacent pairs, and plot context."""
-    tr = load_tracking(match_dir)
-    gks = goalkeeper_ids(tr, match_dir)
-    dirs = attack_direction(tr, gks)
-    dfm = defending_team(tr, match_dir)
-    trn = normalise_direction(tr, frame_rotation(dirs, dfm))
-    line = defensive_line(trn, dfm, gks, n=n)
-    line["match_id"] = Path(match_dir).name
-    pairs = adjacent_pairs(line)
-    return line, pairs, {"tracking": trn, "gks": gks, "dirs": dirs, "def_frames": dfm}
+    # Local import avoids a module cycle: preparation uses defensive_line.
+    from .preparation import prepare_match
+
+    prepared = prepare_match(match_dir, n=n)
+    line = prepared.line
+    return line, adjacent_pairs(line), {
+        "tracking": prepared.normalized_tracking,
+        "gks": prepared.goalkeepers,
+        "dirs": prepared.directions,
+        "def_frames": prepared.defending_frames,
+    }
 
 
 def membership_stability(line: pd.DataFrame, window_frames: int = 50) -> pd.DataFrame:

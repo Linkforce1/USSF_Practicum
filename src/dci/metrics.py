@@ -1,22 +1,18 @@
-"""Build the pair-frame substrate the coordination metrics are computed from.
+"""Pair construction for active and experimental coordination metrics.
 
-One row per defending-line player pair per frame. Velocities are carried in
-three reference frames: absolute (rotated into the defending team's
-direction), relative to the line centroid, and relative to the defending
-outfield centroid. Nothing here screens frames -- eligibility is recorded as
-columns so any screen can be undone downstream.
+``all_pairs`` is the active shared helper used by synchronization and
+stability. The remaining public functions are an experimental six-pair
+relative-velocity and pooled-spacing substrate. They are retained because
+they are tested and may inform later metric work, but no current script or
+notebook depends on them.
 """
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from .adjacency import defending_outfielders, defensive_line, frame_keys
-from .kinematics import player_velocity, rotate_velocity, velocity_quality
-from .tracking import (attack_direction, defending_team, frame_rotation,
-                       goalkeeper_ids, load_tracking, normalise_direction)
+from .adjacency import defending_outfielders, frame_keys
+from .preparation import prepare_match
 
 VARIANTS = ("abs", "rel_line", "rel_team")
 REFERENCES = ("line", "team")
@@ -28,7 +24,7 @@ MAX_SEP = 60.0
 
 
 def centroid_velocity(vel: pd.DataFrame, prefix: str) -> pd.DataFrame:
-    """Return the mean velocity of a player set per frame."""
+    """Experimental: return the mean velocity of a player set per frame."""
     keys = frame_keys(vel)
     g = vel.groupby(keys, sort=False)
     out = g.agg(**{f"c{prefix}_vxn": ("vxn", "mean"),
@@ -39,7 +35,7 @@ def centroid_velocity(vel: pd.DataFrame, prefix: str) -> pd.DataFrame:
 
 
 def member_frames(line_vel: pd.DataFrame, team_vel: pd.DataFrame) -> pd.DataFrame:
-    """Add centroid-relative velocities to each defensive-line member."""
+    """Experimental: add centroid-relative velocities to line members."""
     keys = frame_keys(line_vel)
     out = line_vel.copy()
     for ref, src in (("line", line_vel), ("team", team_vel)):
@@ -56,7 +52,11 @@ def member_frames(line_vel: pd.DataFrame, team_vel: pd.DataFrame) -> pd.DataFram
 
 
 def all_pairs(members: pd.DataFrame, value_cols=()) -> pd.DataFrame:
-    """Pair every two line slots within a frame, keeping slot_a < slot_b."""
+    """Pair every two line slots within a frame, keeping slot_a < slot_b.
+
+    This is the module's active production API; synchronization and stability
+    both use it to construct their pair sets.
+    """
     keys = frame_keys(members)
     carry = ["slot", "player_id", *value_cols]
     cols = keys + carry
@@ -83,7 +83,7 @@ def _agreement(p: pd.DataFrame, variant: str) -> pd.DataFrame:
 
 
 def pair_frames(members: pd.DataFrame) -> pd.DataFrame:
-    """Build the pair-frame table: agreement, separation, quality columns."""
+    """Experimental: build agreement, separation, and quality pair frames."""
     value_cols = ["xn", "yn", "velocity_valid", "velocity_anomaly"]
     for variant in VARIANTS:
         value_cols += [f"vxn_{variant}", f"vyn_{variant}", f"speed_{variant}"]
@@ -105,24 +105,17 @@ def pair_frames(members: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_match_pair_frames(match_dir, n: int = 4) -> pd.DataFrame:
-    """Build the pair-frame substrate for one match."""
-    match_dir = Path(match_dir)
-    tr = load_tracking(match_dir)
-    gks = goalkeeper_ids(tr, match_dir)
-    dirs = attack_direction(tr, gks)
-    def_frames = defending_team(tr, match_dir)
-    rot = frame_rotation(dirs, def_frames)
-    tr_norm = normalise_direction(tr, rot)
-
-    line = defensive_line(tr_norm, def_frames, gks, n=n)
-    outfield = defending_outfielders(tr_norm, def_frames, gks)
-    line["match_id"] = outfield["match_id"] = match_dir.name
-
-    quality = velocity_quality(player_velocity(tr))
-    vel = rotate_velocity(quality, rot.assign(match_id=match_dir.name))
-    vel = vel[list(JOIN_COLS) + list(VEL_COLS)]
+    """Experimental: build the six-pair substrate for one match."""
+    prepared = prepare_match(match_dir, n=n)
+    line = prepared.line
+    outfield = defending_outfielders(
+        prepared.normalized_tracking,
+        prepared.defending_frames,
+        prepared.goalkeepers,
+    )
+    vel = prepared.velocity[list(JOIN_COLS) + list(VEL_COLS)]
     join = list(JOIN_COLS)
-    line_vel = line.merge(vel, on=join, how="left", validate="one_to_one")
+    line_vel = prepared.line_velocity
     team_vel = outfield.merge(vel, on=join, how="left", validate="one_to_one")
     return pair_frames(member_frames(line_vel, team_vel))
 
@@ -130,7 +123,7 @@ def build_match_pair_frames(match_dir, n: int = 4) -> pd.DataFrame:
 def spacing_histogram(pf: pd.DataFrame, bin_width: float = BIN_WIDTH,
                       max_sep: float = MAX_SEP,
                       keys=("match_id", "def_team", "pair_slot")) -> pd.DataFrame:
-    """Bin pair separations so quantiles pool exactly across matches."""
+    """Experimental: bin separations for exact cross-match pooling."""
     keys = list(keys)
     top = int(round(max_sep / bin_width)) - 1
     binned = np.floor(pf.sep / bin_width).clip(0, top)
@@ -148,7 +141,7 @@ def _weighted_quantile(mid: np.ndarray, cum: np.ndarray, n: int,
 
 def pooled_spacing(hist: pd.DataFrame,
                    keys=("def_team", "pair_slot")) -> pd.DataFrame:
-    """Return resting length and dispersion per group from binned counts."""
+    """Experimental: return binned resting length and dispersion by group."""
     keys = list(keys)
     rows = []
     for name, g in hist.groupby(keys, sort=True):

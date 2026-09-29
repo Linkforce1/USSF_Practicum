@@ -31,11 +31,8 @@ import numpy as np
 import pandas as pd
 
 from . import split_config as C
-from .adjacency import defensive_line
-from .kinematics import player_velocity, rotate_velocity, velocity_quality
-from .tracking import (attack_direction, defending_team, frame_rotation,
-                       goalkeeper_ids, load_tracking, normalise_direction,
-                       read_table)
+from .preparation import PreparedMatch, prepare_match as prepare_tracking_match
+from .tracking import read_table
 
 KEYS = ["match_id", "period_id", "frame_id"]
 RUN_COLS = ("event_id", "frame_start", "frame_end", "period", "player_id",
@@ -161,33 +158,16 @@ def goal_side_target(x, y, vx, vy, horizon=C.PROJECTION_HORIZON_S,
 
 
 # --------------------------------------------------------------------------
-# Match preparation (same functions and order as windows.line_with_velocity,
-# but keeps every player's velocity -- attackers are needed here)
+# Match preparation compatibility wrapper
 # --------------------------------------------------------------------------
 def prepare_match(match_dir, n: int = 4):
     """Return (state, line): all players' normalised position + velocity per
     defending frame, and the detected back line."""
-    match_dir = Path(match_dir)
-    name = match_dir.name
-    tr = load_tracking(match_dir)
-    gks = goalkeeper_ids(tr, match_dir)
-    dirs = attack_direction(tr, gks)
-    def_frames = defending_team(tr, match_dir)
-    rot = frame_rotation(dirs, def_frames)
-    trn = normalise_direction(tr, rot)
-    line = defensive_line(trn, def_frames, gks, n=n)
-    line["match_id"] = name
-    vel = rotate_velocity(velocity_quality(player_velocity(tr)),
-                          rot.assign(match_id=name))
-    state = trn.merge(def_frames, on=["frame_id", "period_id"], how="inner")
-    state = state.merge(
-        vel[["match_id", "frame_id", "player_id", "vxn", "vyn", "speed",
-             "velocity_valid"]],
-        on=["match_id", "frame_id", "player_id"], how="left")
-    state["velocity_valid"] = state.velocity_valid.astype("boolean").fillna(False).astype(bool)
+    prepared = prepare_tracking_match(match_dir, n=n)
+    state = prepared.player_state()
     keep = KEYS + ["def_team", "player_id", "team_id", "xn", "yn", "vxn",
                    "vyn", "speed", "velocity_valid"]
-    return state[keep], line
+    return state[keep], prepared.line
 
 
 # --------------------------------------------------------------------------
@@ -288,7 +268,13 @@ def threat_frames(state: pd.DataFrame, line: pd.DataFrame,
 def build_match_threats(match_dir, prepared=None) -> pd.DataFrame:
     """Threat table for one match (see :func:`threat_frames`)."""
     match_dir = Path(match_dir)
-    state, line = prepare_match(match_dir) if prepared is None else prepared
+    if prepared is None:
+        context = prepare_tracking_match(match_dir)
+        state, line = context.player_state(), context.line
+    elif isinstance(prepared, PreparedMatch):
+        state, line = prepared.player_state(), prepared.line
+    else:
+        state, line = prepared
     return threat_frames(state, line, run_frames(match_dir),
                          carrier_frames(match_dir))
 

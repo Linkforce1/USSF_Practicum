@@ -1,11 +1,8 @@
-"""Overlay Phase 4/5 coordination metrics (sync rate and stability rate) onto
-positional animations. Kept separate from :mod:`dci.animate` so the audit view
-can grow without animate.py having to know about sync/tension internals.
+"""Prepare and render defensive-line coordination animations.
 
 Typical use::
 
-    seq = prepare_sequence(match_dir, frame_start, frame_end, def_team_id=2331)
-    build_sequence_animation(seq, "docs/figures/out.html")
+    result = render_match_animation(853452, 5698, 5747, def_team_id=2331)
 
 Rates are scored on 50-frame windows with a 10-frame stride (0-49, 10-59, ...)
 cut from the requested interval, using the same functions and the same eligibility
@@ -16,25 +13,24 @@ reference the dataset uses.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from .adjacency import defensive_line
-from .animate import PITCH_L, PITCH_W, team_names
 from .coordination_eligibility import (eligibility_mask, eligible_windows,
                                        failed_screens)
 from .eligibility import red_card_flags
-from .kinematics import player_velocity, rotate_velocity, velocity_quality
+from .paths import data_root
 from .phases import phase_intervals
+from .preparation import prepare_match
 from .sync import build_match_sync, window_sync_rate
 from .tension import (mark_eligible, pair_distances, resting_length,
                       stability_flags, tension, window_stability_rate)
-from .tracking import (DEFENDING_TEAM_METHOD, attack_direction, defending_team,
-                       frame_rotation, goalkeeper_ids, load_ball, load_tracking,
-                       normalise_direction, position_map)
-from .windows import (WINDOW_FRAMES, build_match_windows, line_with_velocity,
+from .tracking import (DEFENDING_TEAM_METHOD, defending_team, load_ball,
+                       position_map, read_table)
+from .windows import (WINDOW_FRAMES, build_match_windows,
                       membership_columns, persistent_core_pair_mask,
                       phase_columns, phase_coverage_columns, rolling_windows,
                       velocity_columns, window_frames, red_card_columns)
@@ -44,6 +40,62 @@ _REQUIRED_WINDOW_COLUMNS = {
     "persistent_core_player_ids", "defending_team_method",
 }
 _WINDOW_CACHE = Path(__file__).resolve().parents[2] / "data" / "phase_windows"
+_DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[2] / "docs" / "figures"
+PITCH_L, PITCH_W = 105.0, 68.0
+
+
+@dataclass(frozen=True)
+class AnimationResult:
+    """Rendered animation plus the tables used to audit it."""
+
+    sequence: dict
+    path: Path
+    displayed_frames: int
+
+    @property
+    def windows(self) -> pd.DataFrame:
+        return self.sequence["windows"]
+
+    def summary(self) -> pd.Series:
+        """Compact notebook-friendly summary of the rendered interval."""
+        windows = self.windows
+        return pd.Series({
+            "match_id": self.sequence["match_dir"].name,
+            "frames": f'{self.sequence["f0"]}\N{EN DASH}{self.sequence["f1"]}',
+            "followed_team_id": self.sequence["def_team"],
+            "windows": len(windows),
+            "eligible_windows": int(windows.eligible.sum()),
+            "sync_rate_median": windows.sync_rate_unit.median(),
+            "stab_rate_median": windows.stab_rate_unit.median(),
+        })
+
+    def window_table(self) -> pd.DataFrame:
+        """Display columns for window eligibility and both rates."""
+        columns = ["first_frame", "last_frame", "phase", "eligible", "reason",
+                   "sync_rate_unit", "stab_rate_unit"]
+        return self.windows[columns].round(3)
+
+
+def show(path, height=700):
+    """Display a rendered animation in a sandboxed notebook iframe."""
+    import html as html_module
+
+    from IPython.display import HTML
+
+    document = Path(path).read_text()
+    return HTML(
+        f'<iframe srcdoc="{html_module.escape(document, quote=True)}" width="100%" '
+        f'height="{height}" style="border:1px solid #D4D9D1;border-radius:3px" '
+        f'loading="lazy"></iframe>'
+    )
+
+
+def team_names(match_dir):
+    """Map team IDs to short names from event data."""
+    possessions = read_table(
+        match_dir, "player_possessions", ("team_id", "team_shortname"))
+    possessions = possessions.dropna()
+    return possessions.groupby("team_id").team_shortname.first().to_dict()
 
 
 def fixed_team_line_with_velocity(match_dir, def_team, n=4, tracking=None):
@@ -54,35 +106,10 @@ def fixed_team_line_with_velocity(match_dir, def_team, n=4, tracking=None):
     flickers during an otherwise continuous attacking phase.  The research
     pipeline keeps using :func:`dci.tracking.defending_team` unchanged.
     """
-    match_dir = Path(match_dir)
-    tr = load_tracking(match_dir) if tracking is None else tracking
-    teams = tr.team_id.dropna().unique()
-    try:
-        requested = float(def_team)
-        matches = [team for team in teams if float(team) == requested]
-    except (TypeError, ValueError):
-        matches = [team for team in teams if str(team) == str(def_team)]
-    if not matches:
-        raise ValueError(f"Team {def_team} is not present in match {match_dir.name}")
-    def_team = matches[0]
-
-    fixed_frames = tr[["frame_id", "period_id"]].drop_duplicates().copy()
-    fixed_frames["def_team"] = def_team
-    gks = goalkeeper_ids(tr, match_dir)
-    dirs = attack_direction(tr, gks)
-    rot = frame_rotation(dirs, fixed_frames)
-    trn = normalise_direction(tr, rot)
-    line = defensive_line(trn, fixed_frames, gks, n=n)
-    line["match_id"] = match_dir.name
-
-    quality = velocity_quality(player_velocity(tr))
-    vel = rotate_velocity(quality, rot.assign(match_id=match_dir.name))
-    line_vel = line.merge(
-        vel[["match_id", "frame_id", "player_id", "speed",
-             "velocity_valid", "velocity_anomaly", "vxn", "vyn"]],
-        on=["match_id", "frame_id", "player_id"], how="left",
-    )
-    return tr, trn, line, line_vel
+    prepared = prepare_match(
+        match_dir, n=n, def_team=def_team, tracking=tracking)
+    return (prepared.tracking, prepared.normalized_tracking, prepared.line,
+            prepared.line_velocity)
 
 
 def _match_windows(match_dir, prepared, n):
@@ -115,7 +142,8 @@ def prepare_sequence(match_dir, frame_start, frame_end, def_team_id=None, n=4):
     if frame_end < frame_start:
         raise ValueError("frame_end must be greater than or equal to frame_start")
 
-    tracking, line, line_vel = line_with_velocity(match_dir, n=n)
+    prepared = prepare_match(match_dir, n=n)
+    tracking, line, line_vel = prepared.coordination_inputs()
     frame_rows = (tracking.loc[tracking.frame_id.between(frame_start, frame_end),
                                ["match_id", "period_id", "frame_id"]]
                   .drop_duplicates())
@@ -139,7 +167,7 @@ def prepare_sequence(match_dir, frame_start, frame_end, def_team_id=None, n=4):
             raise ValueError(f"Team {def_team_id} is not present in match {match_dir.name}")
 
     # Scoring inputs: all from the research pipeline's labelled line.
-    match_windows = eligible_windows(_match_windows(match_dir, (tracking, line, line_vel), n))
+    match_windows = eligible_windows(_match_windows(match_dir, prepared, n))
     pairs = pair_distances(line)
     resting = resting_length(mark_eligible(pairs, match_windows))
     sync_all = build_match_sync(line_vel=line_vel)
@@ -307,6 +335,38 @@ def build_sequence_animation(seq, out_path, as_played=True):
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html)
     return out_path, len(payload)
+
+
+def render_match_animation(match_id, frame_start, frame_end, *,
+                           def_team_id=None, n=4, out_path=None,
+                           output_name=None, as_played=True) -> AnimationResult:
+    """Prepare, score, and render one match interval in a single call.
+
+    This is the high-level API used by both ``animation.ipynb`` and
+    ``scripts/animate_sequence.py``. ``match_id`` is resolved beneath the
+    configured :func:`dci.paths.data_root`.
+    """
+    if out_path is not None and output_name is not None:
+        raise ValueError("supply either out_path or output_name, not both")
+
+    match_id = str(match_id)
+    sequence = prepare_sequence(
+        data_root() / match_id,
+        frame_start,
+        frame_end,
+        def_team_id=def_team_id,
+        n=n,
+    )
+    team = sequence["def_team"]
+    team_number = float(team)
+    team_label = str(int(team_number)) if team_number.is_integer() else str(team)
+    filename = (output_name or
+                f"coord_{match_id}_{team_label}_{int(frame_start)}_{int(frame_end)}.html")
+    destination = (Path(out_path) if out_path is not None
+                   else _DEFAULT_OUTPUT_DIR / filename)
+    path, displayed_frames = build_sequence_animation(
+        sequence, destination, as_played=as_played)
+    return AnimationResult(sequence, path, displayed_frames)
 
 
 _WINDOW_TEMPLATE = r"""<!doctype html>

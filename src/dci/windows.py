@@ -6,13 +6,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .adjacency import defensive_line
+from .coordination_eligibility import funnel_screens
 from .eligibility import red_card_flags
-from .kinematics import player_velocity, rotate_velocity, velocity_quality
 from .phases import defending_intervals, phase_intervals
-from .tracking import (DEFENDING_TEAM_METHOD, attack_direction, defending_team,
-                       frame_rotation, goalkeeper_ids, load_tracking,
-                       normalise_direction)
+from .preparation import PreparedMatch, prepare_match
+from .tracking import DEFENDING_TEAM_METHOD, defending_team
 
 WINDOW_FRAMES = 50
 WINDOW_STRIDE_FRAMES = 10
@@ -32,7 +30,11 @@ def residual_col(stat: str, level: float) -> str:
 def candidate_windows(line: pd.DataFrame,
                       window_frames: int = WINDOW_FRAMES,
                       extra_segment_keys=()) -> pd.DataFrame:
-    """Cut consecutive line frames into non-overlapping windows."""
+    """Build legacy non-overlapping windows from consecutive line frames.
+
+    Retained to reproduce the original Phase 3 audit. New coordination
+    analysis should use :func:`rolling_windows` via :func:`build_match_windows`.
+    """
     if window_frames <= 0:
         raise ValueError("window_frames must be positive")
 
@@ -152,36 +154,6 @@ def rolling_windows(match_frames: pd.DataFrame, def_frames: pd.DataFrame,
     return out.reset_index(drop=True)
 
 
-def phase_aligned_windows(line: pd.DataFrame, ph: pd.DataFrame,
-                          window_frames: int = WINDOW_FRAMES) -> pd.DataFrame:
-    """Cut windows within labelled low, medium, and high blocks."""
-    parts = []
-    primary = {"low_block", "medium_block", "high_block"}
-
-    for (match, def_team), group in line.groupby(
-            ["match_id", "def_team"], sort=False):
-        intervals = ph[ph.match_id.eq(match)] if "match_id" in ph else ph
-        intervals = defending_intervals(intervals, def_team)
-        intervals = intervals[intervals.phase.isin(primary)]
-
-        for interval in intervals.itertuples():
-            inside = group.frame_id.between(interval.fs, interval.fe)
-            if "period" in intervals:
-                inside &= group.period_id.eq(interval.period)
-            part = group[inside].copy()
-            if not part.empty:
-                part["phase_index"] = interval.phase_index
-                parts.append(part)
-
-    if not parts:
-        empty = line.iloc[:0].copy()
-        empty["phase_index"] = pd.Series(dtype="int64")
-        return candidate_windows(empty, window_frames, ["phase_index"])
-
-    aligned = pd.concat(parts, ignore_index=True)
-    return candidate_windows(aligned, window_frames, ["phase_index"])
-
-
 def window_frames(windows: pd.DataFrame) -> pd.DataFrame:
     """Expand windows to one row per frame."""
     n = (windows.last_frame - windows.first_frame + 1).to_numpy(np.int64)
@@ -200,12 +172,6 @@ def rows_by_window(windows: pd.DataFrame, rows: pd.DataFrame) -> pd.DataFrame:
     """Attach window row labels to frame-level rows."""
     keys = ["match_id", "period_id", "def_team", "frame_id"]
     return window_frames(windows).merge(rows, on=keys, how="inner")
-
-
-# Backwards-compatible private names for the Phase 3 implementation and any
-# local notebooks written before these helpers became part of the public API.
-_window_frames = window_frames
-_rows_by_window = rows_by_window
 
 
 def _phase_class(label: pd.Series) -> np.ndarray:
@@ -521,22 +487,7 @@ def line_with_velocity(match_dir, n: int = 4):
     synchronization, and stability pipelines.  Keeping it public prevents
     downstream metrics from independently rebuilding the defensive line.
     """
-    match_dir = Path(match_dir)
-    tr = load_tracking(match_dir)
-    gks = goalkeeper_ids(tr, match_dir)
-    dirs = attack_direction(tr, gks)
-    def_frames = defending_team(tr, match_dir)
-    rot = frame_rotation(dirs, def_frames)
-    line = defensive_line(normalise_direction(tr, rot), def_frames, gks, n=n)
-    line["match_id"] = match_dir.name
-
-    quality = velocity_quality(player_velocity(tr))
-    vel = rotate_velocity(quality, rot.assign(match_id=match_dir.name))
-    line_vel = line.merge(
-        vel[["match_id", "frame_id", "player_id", "speed", "velocity_valid",
-             "velocity_anomaly", "vxn", "vyn"]],
-        on=["match_id", "frame_id", "player_id"], how="left")
-    return tr, line, line_vel
+    return prepare_match(match_dir, n=n).coordination_inputs()
 
 
 def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
@@ -548,19 +499,27 @@ def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
     compatibility; ``False`` still returns the legacy non-overlapping
     possession-segment candidates used by the audit notebook.
 
-    ``prepared`` may be the ``(tracking, line, line_vel)`` tuple returned by
-    :func:`line_with_velocity`.  The coordination-rate builder uses this to
-    load and process each match once; callers that omit it retain the original
-    one-call API.
+    ``prepared`` may be a :class:`dci.preparation.PreparedMatch` or the legacy
+    ``(tracking, line, line_vel)`` tuple returned by :func:`line_with_velocity`.
+    The coordination-rate builder uses the shared context to process each
+    match once; callers that omit it retain the original one-call API.
     """
     match_dir = Path(match_dir)
-    tr, line, line_vel = (line_with_velocity(match_dir, n=n)
-                          if prepared is None else prepared)
+    if prepared is None:
+        context = prepare_match(match_dir, n=n)
+        tr, line, line_vel = context.coordination_inputs()
+        def_frames = context.defending_frames
+    elif isinstance(prepared, PreparedMatch):
+        tr, line, line_vel = prepared.coordination_inputs()
+        def_frames = prepared.defending_frames
+    else:
+        tr, line, line_vel = prepared
+        def_frames = defending_team(tr, match_dir)
 
     phases = phase_intervals(match_dir)
     if phase_aligned:
         match_frames = tr[["match_id", "period_id", "frame_id"]]
-        w = rolling_windows(match_frames, defending_team(tr, match_dir))
+        w = rolling_windows(match_frames, def_frames)
     else:
         w = candidate_windows(line)
         w["defending_team_share"] = 1.0
@@ -580,15 +539,7 @@ def build_match_windows(match_dir, n: int = 4, phase_aligned: bool = True,
 def funnel(windows: pd.DataFrame, screens=None) -> pd.DataFrame:
     """Return marginal failures and cumulative survivors by screen."""
     if screens is None:
-        screens = [
-            ("full_length",          "full_length",          True),
-            ("defending_team_share", "defending_team_coverage", True),
-            ("primary_phase_share",  "primary_phase_coverage", True),
-            ("all_velocity_valid",   "all_velocity_valid",   True),
-            ("no_red_card_def",      "post_red_card_def",    False),
-            ("no_red_card_opp",      "post_red_card_opp",    False),
-            ("persistent_core_four", "persistent_core_four", True),
-        ]
+        screens = funnel_screens()
     n = len(windows)
     share = (lambda k: k / n) if n else (lambda k: np.nan)
     rows = [{"screen": "candidates", "column": None, "fail_marginal": np.nan,

@@ -14,31 +14,18 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from dci.coordination_eligibility import eligible_windows                   # noqa: E402
 from dci.paths import data_root, match_dirs                                # noqa: E402
+from dci.preparation import prepare_match                                  # noqa: E402
 from dci.sync import build_match_sync, window_sync_rate                   # noqa: E402
 from dci.tension import build_match_tension, window_stability_rate        # noqa: E402
-from dci.windows import build_match_windows, line_with_velocity           # noqa: E402
-
-ELIGIBLE_SCREENS = ("full_length", "defending_team_coverage",
-                    "primary_phase_coverage", "all_velocity_valid",
-                    "persistent_core_four")
-
-
-def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
-    """Structural + velocity screens defining an analysis-ready Phase 3 window."""
-    keep = (windows.full_length
-           & windows.defending_team_coverage
-           & windows.primary_phase_coverage
-           & windows.all_velocity_valid
-           & windows.persistent_core_four
-           & ~windows.post_red_card_def & ~windows.post_red_card_opp)
-    return windows[keep].reset_index(drop=True)
+from dci.windows import build_match_windows                                  # noqa: E402
 
 
 def build_one(match_dir: Path) -> pd.DataFrame:
     """Return one match's eligible windows joined with sync and stability rates."""
-    prepared = line_with_velocity(match_dir)
-    _, line, line_vel = prepared
+    prepared = prepare_match(match_dir)
+    line, line_vel = prepared.line, prepared.line_velocity
     windows = eligible_windows(build_match_windows(
         match_dir, phase_aligned=True, prepared=prepared))
     if windows.empty:

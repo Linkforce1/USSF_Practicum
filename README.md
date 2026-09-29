@@ -91,6 +91,18 @@ The output is one row per eligible Phase 3 window. Synchronization counts use
 the `*_sync_*` namespace and stability counts use `*_stab_*`, preventing the
 two components from overwriting one another when joined.
 
+### Implementation status
+
+- The rolling-window coordination pipeline and `dci.metrics.all_pairs` are
+  active production code.
+- `dci.windows.candidate_windows` is legacy code retained only to reproduce
+  the original non-overlapping Phase 3 audit; new analyses use rolling windows.
+- The other public helpers in `dci.metrics` are an experimental six-pair
+  relative-velocity and pooled-spacing substrate. They are tested but are not
+  called by current scripts or notebooks.
+- Superseded phase-labelling, containment-summary, and phase-aligned window
+  helpers have been removed rather than maintained as parallel APIs.
+
 ## Data
 
 The `sporting/` folder holds the SkillCorner tracking data (per-match

@@ -14,25 +14,14 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .coordination_eligibility import spatial_reference_windows
 from .metrics import all_pairs
 from .windows import persistent_core_pair_mask, window_frames
 
 TENSION_TOLERANCE = 1.0    # tau: stability tolerance, in std-normalized units
 
-
-def eligible_windows(windows: pd.DataFrame) -> pd.DataFrame:
-    """Structural (non-velocity) screen defining a "settled defensive phase".
-
-    Tension only needs positions, not movement, so unlike the Phase 3
-    funnel this omits the velocity-validity screen and keeps the
-    membership/phase/red-card structure checks.
-    """
-    keep = (windows.full_length
-           & windows.defending_team_coverage
-           & windows.primary_phase_coverage
-           & windows.persistent_core_four
-           & ~windows.post_red_card_def & ~windows.post_red_card_opp)
-    return windows.loc[keep]
+# Compatibility alias; the policy itself lives in coordination_eligibility.
+eligible_windows = spatial_reference_windows
 
 
 def pair_distances(line: pd.DataFrame) -> pd.DataFrame:
@@ -49,7 +38,7 @@ def pair_distances(line: pd.DataFrame) -> pd.DataFrame:
 
 def mark_eligible(pairs: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFrame:
     """Flag pair-frames that fall inside a structurally eligible window."""
-    elig = eligible_windows(windows).reset_index(drop=True)
+    elig = spatial_reference_windows(windows).reset_index(drop=True)
     keys = ["match_id", "period_id", "def_team", "frame_id"]
     identity = keys + ["player_id_a", "player_id_b"]
     matched = pairs.merge(window_frames(elig), on=keys, how="inner")

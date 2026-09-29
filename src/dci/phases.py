@@ -62,46 +62,6 @@ def defending_intervals(ph: pd.DataFrame, def_team) -> pd.DataFrame:
     return _non_overlapping(ph[ph.att_team != def_team])
 
 
-def label_blocks(st: pd.DataFrame, ph: pd.DataFrame) -> pd.DataFrame:
-    """Attach phase labels and containment status to stability windows."""
-    out = []
-    for dt, grp in st.groupby("def_team"):
-        sub = defending_intervals(ph, dt)
-        g = grp.copy()
-        if not len(sub):
-            g["phase"] = None
-            g["structure"] = None
-            g["n_lines"] = None
-            g["within_one_phase"] = False
-            out.append(g)
-            continue
-        iv = pd.IntervalIndex.from_arrays(sub.fs.values, sub.fe.values, closed="both")
-        i0 = iv.get_indexer(g.first_frame.values)
-        i1 = iv.get_indexer(g.first_frame.values + g.n_frames.values - 1)
-        hit = i0 >= 0
-        safe = np.clip(i0, 0, None)
-        for col, src in (("phase", "phase"), ("structure", "structure"),
-                         ("n_lines", "n_lines")):
-            vals = sub[src].values[safe] if src in sub.columns else None
-            g[col] = np.where(hit, vals, None) if vals is not None else None
-        g["within_one_phase"] = hit & (i0 == i1)
-        out.append(g)
-    return pd.concat(out)
-
-
-def containment_summary(blocks: pd.DataFrame) -> dict:
-    """Summarize labelled and fully contained stability windows."""
-    n = len(blocks)
-    lab = blocks.phase.notna()
-    return {"windows": n,
-            "labelled": int(lab.sum()),
-            "frac_labelled": float(lab.mean()) if n else float("nan"),
-            "within_of_labelled": float(blocks.loc[lab, "within_one_phase"].mean())
-                                  if lab.any() else float("nan"),
-            "within_overall": float((lab & blocks.within_one_phase).mean())
-                              if n else float("nan")}
-
-
 def phase_at(ph: pd.DataFrame, frame_id: int, def_team=None):
     """Return the phase interval containing a frame, optionally for one defender."""
     sub = ph if def_team is None else ph[ph.att_team != def_team]
