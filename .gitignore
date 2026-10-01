@@ -13,8 +13,9 @@ SETUP.md
 # pushed deliberately; the raw SkillCorner files below never are.
 docs/figures/*.html
 
-# Local scratch
+# Local scratch and personal analysis notebooks/scripts (never pushed)
 tmp/
+local/
 
 # Python
 __pycache__/

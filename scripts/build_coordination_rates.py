@@ -1,6 +1,6 @@
-"""Build Phase 4/5 coordination rates (sync rate, stability rate) for a set
-of matches and write per-window tables to parquet, ready for the Phase 6
-DCI regression.
+"""Build Phase 4/5 coordination rates (sync rate, stability rate) and the
+Phase 6 combined rate for a set of matches and write per-window tables to
+parquet.
 
     python3 scripts/build_coordination_rates.py              # seeded 10-match sample
     python3 scripts/build_coordination_rates.py --all         # every match
@@ -14,12 +14,13 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dci.coordination_eligibility import eligible_windows                   # noqa: E402
+from dci.coordination import add_coordination_rate                         # noqa: E402
+from dci.coordination_eligibility import eligible_windows                 # noqa: E402
 from dci.paths import data_root, match_dirs                                # noqa: E402
 from dci.preparation import prepare_match                                  # noqa: E402
 from dci.sync import build_match_sync, window_sync_rate                   # noqa: E402
 from dci.tension import build_match_tension, window_stability_rate        # noqa: E402
-from dci.windows import build_match_windows                                  # noqa: E402
+from dci.windows import build_match_windows                                # noqa: E402
 
 
 def build_one(match_dir: Path) -> pd.DataFrame:
@@ -36,7 +37,7 @@ def build_one(match_dir: Path) -> pd.DataFrame:
 
     w = window_sync_rate(windows, sync_flags)
     w = window_stability_rate(w, tension_flags)
-    return w
+    return add_coordination_rate(w)
 
 
 def main():
@@ -68,15 +69,10 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     rates.to_parquet(out, index=False)
 
-    scored_sync = rates[rates.sync_eligible]
-    scored_stab = rates[rates.n_stab_eligible_unit.gt(0)]
     print(f"\n{len(rates):,} windows from {rates.match_id.nunique()} matches -> {out}")
-    print(f"sync_rate_unit:  scored {len(scored_sync):,} "
-         f"({len(scored_sync) / len(rates):.1%}), "
-         f"median {scored_sync.sync_rate_unit.median():.3f}")
-    print(f"stab_rate_unit:  scored {len(scored_stab):,} "
-         f"({len(scored_stab) / len(rates):.1%}), "
-         f"median {scored_stab.stab_rate_unit.median():.3f}")
+    for col in ("sync_rate_unit", "stab_rate_unit", "coord_rate_unit"):
+        print(f"{col:<16} median {rates[col].median():.3f}, "
+              f"zero in {rates[col].eq(0).sum():,} windows")
 
 
 if __name__ == "__main__":

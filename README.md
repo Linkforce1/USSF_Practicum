@@ -13,6 +13,7 @@ and dynamic-event data.
 ├── scripts/            # one-off / utility scripts (e.g. API smoke test)
 ├── src/                # reusable analysis code (data loading, features, models)
 ├── notebooks/          # exploratory notebooks
+├── local/              # personal EDA / scratch notebooks (gitignored)
 └── sporting/           # SkillCorner dataset (local only, NOT in git — see Data)
 ```
 
