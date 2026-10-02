@@ -11,13 +11,37 @@ EVENT_TABLES = ("player_possessions", "off_ball_runs", "passing_options")
 DEFENDING_TEAM_METHOD = "event_phase_reconciled_v1"
 
 
+NUMERIC_ID_COLS = ("team_id", "ball_owning_team_id")
+
+
+def _csv_dtypes(df: pd.DataFrame) -> pd.DataFrame:
+    """Give a Parquet table the dtypes the same table gets when read from CSV.
+
+    SkillCorner Parquet exports use unsigned/narrow numerics (frame_id is
+    uint32, so frame arithmetic can overflow) and string team ids ("ball" on
+    ball rows); the pipeline was built against CSV-inferred int64/float64.
+    """
+    out = df.copy()
+    for c in NUMERIC_ID_COLS:
+        if c in out and not pd.api.types.is_numeric_dtype(out[c]):
+            out[c] = pd.to_numeric(out[c], errors="coerce")
+    for c in out.columns:
+        if pd.api.types.is_bool_dtype(out[c]):
+            continue
+        if pd.api.types.is_integer_dtype(out[c]):
+            out[c] = out[c].astype("int64")
+        elif pd.api.types.is_float_dtype(out[c]):
+            out[c] = out[c].astype("float64")
+    return out
+
+
 def read_table(match_dir, name: str, columns=None) -> pd.DataFrame:
     """Read a match table from Parquet or CSV, returning empty if absent."""
     d = Path(match_dir)
     pq, csv = d / f"{name}.parquet", d / f"{name}.csv"
     if pq.exists():
         df = pd.read_parquet(pq)
-        return df[[c for c in columns if c in df.columns]] if columns else df
+        return _csv_dtypes(df[[c for c in columns if c in df.columns]] if columns else df)
     if csv.exists():
         keep = (lambda c: c in columns) if columns else None
         return pd.read_csv(csv, usecols=keep, low_memory=False)
