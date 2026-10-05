@@ -1,0 +1,46 @@
+# Press-and-cover coordination metrics. Initial defaults, all tunable.
+# Data location comes from dci.paths.data_root() ($DCI_DATA_ROOT or <repo>/sporting).
+
+output_dir: "data/press_cover"      # gitignored
+fps: 10
+pitch_length_m: 105
+pitch_width_m: 68
+
+preprocess:
+  smoothing_window_frames: 5        # Savitzky-Golay window reused from dci.kinematics
+  carrier_fallback_max_dist_m: 2.0  # nearest attacker to the ball, used when no possession event covers a frame
+
+backline:
+  size: 4
+  labels: ["LB", "LCB", "RCB", "RB"]   # frames without exactly these four, once each, are skipped
+
+press_detection:                    # Andrienko et al. directional pressure zone
+  d_front_m: 9.0
+  d_back_m: 3.0
+  closing_speed_min_mps: 1.0
+  max_gap_frames: 15
+  min_window_frames: 5
+  min_presser_frames: 3
+
+roles:
+  runner_ideal_offset_m: 2.0
+  runner_max_dist_m: 8.0
+  runner_subtypes: ["run_ahead_of_the_ball", "behind", "cross_receiver", "overlap",
+                    "underlap", "pulling_wide", "pulling_half_space"]
+  cover_offset_m: 5.0
+  cover_min_dist_m: 3.0
+  cover_max_dist_m: 15.0
+  lane_max_dist_m: 2.0
+
+sync:
+  coherence_threshold: 0.866
+  min_speed_mps: 0.5
+  arrived_radius_m: 1.5
+
+stability:
+  depth_front_m: 10.0
+  depth_behind_m: 10.0
+  claim_offset_m: 2.0
+  claim_max_dist_m: 8.0
+  edge_gap_mode: "touchline"        # "touchline" or "presser_start"
+  one_to_one_claims: false
