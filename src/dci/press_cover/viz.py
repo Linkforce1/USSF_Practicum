@@ -12,6 +12,23 @@ from .detection import zone_length
 ATT, DEF, LINE, PRESS, BALL, ZONE = "#C9CFCA", "#8FB8AA", "#1C5145", "#C2452D", "#93362B", "#E8A33D"
 
 
+ROLE_COLOURS = {"presser": PRESS, "runner_tracker": "#2B6CB0", "lane_blocker": "#6B46C1",
+                "cover_behind": "#0E7C86", "holder": LINE}
+ROLE_TAGS = {"presser": "P", "runner_tracker": "RT", "lane_blocker": "LN",
+             "cover_behind": "CB", "holder": "H"}
+
+
+def _role_lookup(window) -> dict:
+    """player_id -> (role, reference player) from a role-table row, if it has roles."""
+    if not hasattr(window, "presser_ids"):
+        return {}
+    out = {p: ("presser", None) for p in window.presser_ids}
+    out.update({p: (k, ref) for p, k, ref in
+                zip(window.coverer_ids, window.coverer_types, window.coverer_refs)})
+    out.update({p: ("holder", None) for p in window.holder_ids})
+    return out
+
+
 def _zone_polygon(cx, cy, cfg, n=120):
     """Outline of the carrier's pressure zone."""
     gx, gy = -cfg.pitch_length_m / 2 - cx, -cy
@@ -43,15 +60,25 @@ def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None):
         ax.plot(zx, zy, color=ZONE, lw=1, zorder=2)
         ax.scatter(A.x[i, c], A.y[i, c], s=110, c=ATT, ec="black", lw=1.6, zorder=4)
 
-    rows = pf[pf.frame_id == frame_id]
-    for _, r in rows.iterrows():
+    rows = pf[pf.frame_id == frame_id].set_index("player_id")
+    line = pm.backline[pm.backline.frame_id == frame_id]
+    role = _role_lookup(window)
+    for r in line.itertuples():
         j = A.player_index[r.player_id]
-        col = PRESS if r.press else LINE
-        ax.scatter(A.x[i, j], A.y[i, j], s=140, c=col, ec="black", lw=1, zorder=5)
-        ax.arrow(A.x[i, j], A.y[i, j], A.vx[i, j], A.vy[i, j], color=col, width=.25,
-                 head_width=1.2, length_includes_head=True, zorder=5)
-        cs = "" if np.isnan(r.closing_speed) else f" {r.closing_speed:+.1f}"
-        ax.annotate(f"{r.position}{cs}", (A.x[i, j], A.y[i, j] + 2.6), fontsize=7.5,
+        kind, ref = role.get(r.player_id, (None, None))
+        pressing = r.player_id in rows.index and rows.at[r.player_id, "press"]
+        col = ROLE_COLOURS.get(kind, PRESS if pressing else LINE)
+        ax.scatter(A.x[i, j], A.y[i, j], s=140, c=col, ec="black", lw=2 if pressing else 1, zorder=5)
+        if A.velocity_valid[i, j]:
+            ax.arrow(A.x[i, j], A.y[i, j], A.vx[i, j], A.vy[i, j], color=col, width=.25,
+                     head_width=1.2, length_includes_head=True, zorder=5)
+        if ref is not None and ref in A.player_index and not np.isnan(A.x[i, A.player_index[ref]]):
+            k = A.player_index[ref]
+            ax.plot([A.x[i, j], A.x[i, k]], [A.y[i, j], A.y[i, k]], ls=":", color=col, lw=1.3, zorder=4)
+        label = r.position + (f" {ROLE_TAGS[kind]}" if kind else "")
+        if r.player_id in rows.index and not np.isnan(rows.at[r.player_id, "closing_speed"]):
+            label += f" {rows.at[r.player_id, 'closing_speed']:+.1f}"
+        ax.annotate(label, (A.x[i, j], A.y[i, j] + 2.6), fontsize=7.5,
                     ha="center", color=col, fontweight="bold", zorder=6)
     ax.scatter(fr.ball_xn, fr.ball_yn, s=45, c=BALL, ec="white", lw=1, zorder=7)
     ax.set_title(title or f"{window.window_id}  frame {frame_id}  "
