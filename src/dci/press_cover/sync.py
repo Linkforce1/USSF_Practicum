@@ -57,6 +57,11 @@ def on_task(px, py, vx, vy, speed, vel_ok, gx, gy, cfg):
     return arrived | moving, cos_t, dist, valid
 
 
+def sr_norm(sr: float, n_unit: int) -> float:
+    """Per-member normalised sync, SR ** (1 / n_unit); NA stays NA."""
+    return sr ** (1.0 / n_unit) if np.isfinite(sr) and n_unit > 0 else np.nan
+
+
 def window_sync(pm: PressMatch, roles: pd.DataFrame, cfg) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Per-member frame metrics and per-window sync rates."""
     A = pm.arrays
@@ -93,7 +98,7 @@ def window_sync(pm: PressMatch, roles: pd.DataFrame, cfg) -> tuple[pd.DataFrame,
             "window_id": w.window_id, "n_unit": n_unit, "n_coverers": w.n_coverers,
             "n_eligible_sync_frames": n_e if w.n_coverers > 0 else 0,
             "n_sync_frames": int((I & E).sum()) if w.n_coverers > 0 else 0,
-            "SR_window": sr, "SR_norm": sr ** (1.0 / n_unit) if np.isfinite(sr) else np.nan,
+            "SR_window": sr, "SR_norm": sr_norm(sr, n_unit),
             "presser_on_task_rate": p_ok.sum() / p_valid.sum() if p_valid.sum() else np.nan,
         })
     members = pd.concat(member_rows, ignore_index=True) if member_rows else pd.DataFrame()

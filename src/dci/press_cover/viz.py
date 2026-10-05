@@ -6,10 +6,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from matplotlib.animation import FuncAnimation, PillowWriter
+
 from ..viz import draw_pitch
 from .detection import zone_length
+from .stability import claims, frame_stability
 
 ATT, DEF, LINE, PRESS, BALL, ZONE = "#C9CFCA", "#8FB8AA", "#1C5145", "#C2452D", "#93362B", "#E8A33D"
+SAFE, EXPOSED = "#3C8D5A", "#D1342F"
 
 
 ROLE_COLOURS = {"presser": PRESS, "runner_tracker": "#2B6CB0", "lane_blocker": "#6B46C1",
@@ -38,8 +42,70 @@ def _zone_polygon(cx, cy, cfg, n=120):
     return cx + r * np.cos(base + phi), cy + r * np.sin(base + phi)
 
 
-def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None):
-    """Plot one frame of a press window: players, carrier zone, back line, pressers."""
+def _overlay_targets(ax, members, frame_id):
+    """Each unit member's target: x marker, dashed link, filled when on task."""
+    for r in members[members.frame_id == frame_id].itertuples():
+        if not np.isfinite(r.target_x):
+            continue
+        col = ROLE_COLOURS[r.role]
+        ax.scatter(r.target_x, r.target_y, s=70, marker="X", c=col if r.on_task else "white",
+                   ec=col, lw=1.4, zorder=6)
+
+
+def _overlay_gaps(ax, pm, window, frame_id, cfg):
+    """Remaining-line gaps at line depth (green safe / red exposed) and claim links.
+
+    Returns the frame's stability (True/False) or None when it is not scoreable.
+    """
+    A = pm.arrays
+    i = A.frame_index[int(frame_id)]
+    line = pm.backline[pm.backline.frame_id == frame_id]
+    rest = [p for p in line.player_id if p not in set(window.presser_ids)]
+    if not rest:
+        return None
+    r = np.array([A.player_index[p] for p in rest])
+    r_xy = np.column_stack([A.x[i, r], A.y[i, r]])
+    fr = pm.frames.set_index("frame_id").loc[int(frame_id)]
+    on = ~np.isnan(A.x[i])
+    c = A.player_index.get(fr.carrier_id, -1) if isinstance(fr.carrier_id, str) else -1
+    att = np.flatnonzero(on & (A.team_ids == window.attacking_team_id) & ~A.is_gk)
+    att = att[att != c]
+    dfd = np.flatnonzero(on & (A.team_ids == window.defending_team_id) & ~A.is_gk)
+    i0 = A.frame_index[window.start_frame]
+    start_y = [A.y[i0, A.player_index[p]] for p in window.presser_ids]
+    att_xy = np.column_stack([A.x[i, att], A.y[i, att]])
+    def_xy = np.column_stack([A.x[i, dfd], A.y[i, dfd]])
+    stable, exposures, spans, _ = frame_stability(r_xy, att_xy, def_xy, cfg,
+                                                 [y for y in start_y if np.isfinite(y)])
+    line_x, sc = r_xy[:, 0].mean(), cfg.stability
+    ax.add_patch(plt.Rectangle((line_x - sc.depth_behind_m, -cfg.pitch_width_m / 2),
+                               sc.depth_behind_m + sc.depth_front_m, cfg.pitch_width_m,
+                               fc="#5B8DB8", alpha=.06, zorder=1))
+    bad = {g for g, _, _ in exposures}
+    for g, (lo, hi, _, _) in enumerate(spans):
+        ax.plot([line_x, line_x], [lo, hi], color=EXPOSED if g in bad else SAFE, lw=3,
+                alpha=.75, solid_capstyle="butt", zorder=2)
+    claimed_by, _ = claims(att_xy, def_xy, cfg)
+    in_gap = {k for g, (lo, hi, _, _) in enumerate(spans)
+              for k in np.flatnonzero((att_xy[:, 1] > lo) & (att_xy[:, 1] < hi)
+                                      & (att_xy[:, 0] >= line_x - sc.depth_behind_m)
+                                      & (att_xy[:, 0] <= line_x + sc.depth_front_m))}
+    for k in in_gap:
+        if claimed_by[k] >= 0:
+            j = claimed_by[k]
+            ax.plot([att_xy[k, 0], def_xy[j, 0]], [att_xy[k, 1], def_xy[j, 1]],
+                    color="#555", lw=.9, zorder=3)
+    for _, k, _ in exposures:
+        ax.scatter(att_xy[k, 0], att_xy[k, 1], s=230, facecolors="none", ec=EXPOSED, lw=2, zorder=6)
+    return stable
+
+
+def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None, members=None):
+    """Plot one frame of a press window: players, carrier zone, back line, roles.
+
+    With a role-table row as `window`, also draws stability gaps and claims;
+    with `members` (member_frames rows), also draws each member's target.
+    """
     A = pm.arrays
     if ax is None:
         _, ax = plt.subplots(figsize=(9, 6))
@@ -81,9 +147,42 @@ def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None):
         ax.annotate(label, (A.x[i, j], A.y[i, j] + 2.6), fontsize=7.5,
                     ha="center", color=col, fontweight="bold", zorder=6)
     ax.scatter(fr.ball_xn, fr.ball_yn, s=45, c=BALL, ec="white", lw=1, zorder=7)
+    readout = ""
+    if role:
+        stable = _overlay_gaps(ax, pm, window, frame_id, cfg)
+        readout += "   S=" + ("-" if stable is None else str(int(stable)))
+    if members is not None:
+        _overlay_targets(ax, members, frame_id)
+        m = members[members.frame_id == frame_id]
+        if window.n_coverers == 0:
+            readout = "   I_unit=NA (no cover)" + readout
+        elif len(m) and m.valid.all():
+            readout = f"   I_unit={int((m.on_task & m.valid).all())}" + readout
+        else:
+            readout = "   I_unit=-" + readout
     ax.set_title(title or f"{window.window_id}  frame {frame_id}  "
-                 f"({window.start_frame}-{window.end_frame})", fontsize=9, loc="left")
+                 f"({window.start_frame}-{window.end_frame}){readout}", fontsize=9, loc="left")
     return ax
+
+
+def animate_press_window(pm, pf, window, cfg, members=None, path=None, fps=5, pad=5):
+    """Animate a press window (plus `pad` frames either side) to a GIF."""
+    lo = max(window.start_frame - pad, int(pm.frames.frame_id.min()))
+    hi = window.end_frame + pad
+    frames = [f for f in range(lo, hi + 1) if f in pm.arrays.frame_index]
+    fig, ax = plt.subplots(figsize=(10, 6.8))
+
+    def draw(f):
+        ax.clear()
+        inside = window.start_frame <= f <= window.end_frame
+        plot_press_frame(pm, pf, window, f, cfg, ax=ax, members=members if inside else None,
+                         title=None if inside else f"{window.window_id}  frame {f}  (outside window)")
+
+    anim = FuncAnimation(fig, draw, frames=frames, interval=1000 / fps)
+    if path:
+        anim.save(path, writer=PillowWriter(fps=fps), dpi=80)
+        plt.close(fig)
+    return anim
 
 
 def plot_window_grid(pm, pf, window, cfg, n=4, path=None):
