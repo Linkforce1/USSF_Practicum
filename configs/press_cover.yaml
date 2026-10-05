@@ -43,5 +43,5 @@ stability:
   depth_behind_m: 10.0
   claim_offset_m: 2.0
   claim_max_dist_m: 8.0
-  edge_gap_mode: "touchline"        # "touchline" or "presser_start"
+  edge_gap_mode: "presser_start"    # "presser_start" or "touchline"
   one_to_one_claims: false
