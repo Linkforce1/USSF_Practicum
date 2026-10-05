@@ -27,7 +27,8 @@ roles:
   runner_max_dist_m: 8.0
   runner_subtypes: ["run_ahead_of_the_ball", "behind", "cross_receiver", "overlap",
                     "underlap", "pulling_wide", "pulling_half_space"]
-  cover_offset_m: 5.0
+  cover_offset_m: 5.0               # cover point distance from the presser
+  cover_angle_deg: 45.0             # cover point rotated this far off the presser -> goal line, toward the coverer
   cover_min_dist_m: 3.0
   cover_max_dist_m: 15.0
   lane_max_dist_m: 2.0

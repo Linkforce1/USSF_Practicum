@@ -27,3 +27,16 @@ def closest_on_segment(ax, ay, bx, by, px, py):
     s, _ = segment_projection(ax, ay, bx, by, px, py)
     s = np.clip(s, 0.0, 1.0)
     return ax + s * (bx - ax), ay + s * (by - ay)
+
+
+def diagonal_cover_point(qx, qy, px, py, offset: float, angle_deg: float, pitch_length: float):
+    """Cover point `offset` m from presser q, rotated `angle_deg` off the q -> goal line
+    toward the side of the coverer p (decided per frame)."""
+    gx, gy = -pitch_length / 2 - np.asarray(qx, float), -np.asarray(qy, float)
+    n = np.maximum(np.hypot(gx, gy), 1e-9)
+    ux, uy = gx / n, gy / n
+    side = np.sign(ux * (py - qy) - uy * (px - qx))       # +1: coverer left of q -> goal
+    side = np.where(side == 0, 1.0, side)
+    a = np.radians(angle_deg) * side
+    rx, ry = ux * np.cos(a) - uy * np.sin(a), ux * np.sin(a) + uy * np.cos(a)
+    return qx + offset * rx, qy + offset * ry
