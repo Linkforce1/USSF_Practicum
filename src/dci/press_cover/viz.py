@@ -142,8 +142,8 @@ def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None, members
             k = A.player_index[ref]
             ax.plot([A.x[i, j], A.x[i, k]], [A.y[i, j], A.y[i, k]], ls=":", color=col, lw=1.3, zorder=4)
         label = r.position + (f" {ROLE_TAGS[kind]}" if kind else "")
-        if r.player_id in rows.index and not np.isnan(rows.at[r.player_id, "closing_speed"]):
-            label += f" {rows.at[r.player_id, 'closing_speed']:+.1f}"
+        if r.player_id in rows.index and not np.isnan(rows.at[r.player_id, "approach_speed"]):
+            label += f" {rows.at[r.player_id, 'approach_speed']:+.1f}"
         ax.annotate(label, (A.x[i, j], A.y[i, j] + 2.6), fontsize=7.5,
                     ha="center", color=col, fontweight="bold", zorder=6)
     ax.scatter(fr.ball_xn, fr.ball_yn, s=45, c=BALL, ec="white", lw=1, zorder=7)

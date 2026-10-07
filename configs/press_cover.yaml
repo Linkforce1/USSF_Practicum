@@ -17,7 +17,7 @@ backline:
 press_detection:                    # Andrienko et al. directional pressure zone
   d_front_m: 9.0
   d_back_m: 3.0
-  closing_speed_min_mps: 1.0
+  approach_speed_min_mps: 1.0       # defender's own speed toward the carrier
   max_gap_frames: 15
   min_window_frames: 5
   min_presser_frames: 3
