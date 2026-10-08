@@ -10,7 +10,7 @@ from matplotlib.animation import FuncAnimation, PillowWriter
 
 from ..viz import draw_pitch
 from .detection import zone_length
-from .stability import claims, frame_stability
+from .stability import claimant_indices, claims, frame_stability
 
 ATT, DEF, LINE, PRESS, BALL, ZONE = "#C9CFCA", "#8FB8AA", "#1C5145", "#C2452D", "#93362B", "#E8A33D"
 SAFE, EXPOSED = "#3C8D5A", "#D1342F"
@@ -72,8 +72,8 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg, active_pressers, presser_start_
     c = A.player_index.get(fr.carrier_id, -1) if isinstance(fr.carrier_id, str) else -1
     att = np.flatnonzero(on & (A.team_ids == window.attacking_team_id) & ~A.is_gk)
     att = att[att != c]
-    dfd = np.flatnonzero(on & (A.team_ids == window.defending_team_id) & ~A.is_gk
-                         & ~np.isin(A.player_ids, list(active_pressers)))
+    dfd = claimant_indices(
+        A, i, window.defending_team_id, active_pressers, r, cfg)
     att_xy = np.column_stack([A.x[i, att], A.y[i, att]])
     def_xy = np.column_stack([A.x[i, dfd], A.y[i, dfd]])
     stable, exposures, spans, _ = frame_stability(
@@ -86,13 +86,15 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg, active_pressers, presser_start_
     for g, (lo, hi, _, _) in enumerate(spans):
         ax.plot([line_x, line_x], [lo, hi], color=EXPOSED if g in bad else SAFE, lw=3,
                 alpha=.75, solid_capstyle="butt", zorder=2)
-    band = np.flatnonzero((att_xy[:, 0] >= line_x - sc.depth_behind_m)
-                          & (att_xy[:, 0] <= line_x + sc.depth_front_m))
+    in_band = ((att_xy[:, 0] >= line_x - sc.depth_behind_m)
+               & (att_xy[:, 0] <= line_x + sc.depth_front_m))
+    in_gap = np.zeros(len(att_xy), dtype=bool)
+    for lo, hi, _, _ in spans:
+        in_gap |= (att_xy[:, 1] > lo) & (att_xy[:, 1] < hi)
+    evaluated = np.flatnonzero(in_band & in_gap)
     claimed_by = np.full(len(att_xy), -1)
-    claimed_by[band], _ = claims(att_xy[band], def_xy, cfg)
-    in_gap = {k for g, (lo, hi, _, _) in enumerate(spans)
-              for k in band if lo < att_xy[k, 1] < hi}
-    for k in in_gap:
+    claimed_by[evaluated], _ = claims(att_xy[evaluated], def_xy, cfg)
+    for k in evaluated:
         if claimed_by[k] >= 0:
             j = claimed_by[k]
             ax.plot([att_xy[k, 0], def_xy[j, 0]], [att_xy[k, 1], def_xy[j, 1]],

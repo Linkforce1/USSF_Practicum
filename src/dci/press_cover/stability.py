@@ -4,10 +4,10 @@ attacker unmarked in a gap?
 Per frame: remaining defenders R (back four minus that frame's active pressers) sorted by y define
 interior gaps and two edge gaps.  An attacker (not the carrier) inside a gap's
 lateral span and the depth band around R is exposed unless claimed: the
-defending outfielder closest to the attacker's 2 m goal-side point is within
-8 m of the attacker.  Claimants are defending outfielders other than that
-frame's active pressers, who are reserved for the carrier.  A frame is stable
-when no gap is exposed; gap width alone never makes a frame unstable.
+remaining back-liner closest to the attacker's 2 m goal-side point is within
+8 m of the attacker.  The legacy all-outfielder claimant pool remains
+available by configuration.  A frame is stable when no gap is exposed; gap
+width alone never makes a frame unstable.
 """
 from __future__ import annotations
 
@@ -77,11 +77,32 @@ def claims(att_xy, def_xy, cfg):
     return np.where(claimed, j, -1), d
 
 
+def claimant_indices(A, frame_index: int, defending_team_id, active_pressers,
+                     remaining_backline_idx, cfg) -> np.ndarray:
+    """Player-array indices eligible to claim an attacker on one frame.
+
+    The default pool is the non-pressing remainder of the fixed back four,
+    matching the unit whose stability is being evaluated.  ``all_outfielders``
+    retains the previous behavior for sensitivity analysis and reproducibility.
+    """
+    mode = getattr(cfg.stability, "claimant_pool", "all_outfielders")
+    if mode == "remaining_backline":
+        return np.asarray(remaining_backline_idx, dtype=int)
+    if mode == "all_outfielders":
+        on = ~np.isnan(A.x[frame_index])
+        presser_mask = np.isin(A.player_ids, list(active_pressers))
+        return np.flatnonzero(on & (A.team_ids == defending_team_id) & ~A.is_gk
+                              & ~presser_mask)
+    raise ValueError(
+        "stability.claimant_pool must be 'remaining_backline' or 'all_outfielders'"
+    )
+
+
 def frame_stability(r_xy, att_xy, def_xy, cfg, presser_start_y=()):
     """Stability of one frame.
 
     r_xy: remaining back-liners (n, 2); att_xy: candidate attackers, carrier
-    already removed (m, 2); def_xy: all defending outfielders (k, 2).
+    already removed (m, 2); def_xy: configured claimant pool (k, 2).
     Returns (stable, exposures, spans, order): each exposure is
     (gap_index, attacker_index, distance from the nearest claimant), spans
     come from `gaps`, and order sorts r_xy by y.
@@ -92,11 +113,15 @@ def frame_stability(r_xy, att_xy, def_xy, cfg, presser_start_y=()):
     order = np.argsort(r_xy[:, 1])
     spans = gaps(r_xy[order, 1], cfg, presser_start_y)
     in_band = (att_xy[:, 0] >= line_x - sc.depth_behind_m) & (att_xy[:, 0] <= line_x + sc.depth_front_m)
-    # Claims are resolved among depth-band attackers only, so with one-to-one
-    # claims a defender is not used up by an attacker far from the line.
+    # Claims are resolved only among attackers the stability rule evaluates.
+    # With one-to-one matching, an attacker outside every evaluated gap must
+    # not consume a defender and create a false exposure inside a gap.
+    in_gap = np.zeros(len(att_xy), dtype=bool)
+    for lo, hi, _, _ in spans:
+        in_gap |= (att_xy[:, 1] > lo) & (att_xy[:, 1] < hi)
     claimed_by, dist = np.full(len(att_xy), -1), np.full(len(att_xy), np.inf)
-    band = np.flatnonzero(in_band)
-    claimed_by[band], dist[band] = claims(att_xy[band], def_xy, cfg)
+    evaluated = np.flatnonzero(in_band & in_gap)
+    claimed_by[evaluated], dist[evaluated] = claims(att_xy[evaluated], def_xy, cfg)
     exposures = []
     for g, (lo, hi, _, _) in enumerate(spans):
         inside = np.flatnonzero(in_band & (att_xy[:, 1] > lo) & (att_xy[:, 1] < hi))
@@ -131,7 +156,6 @@ def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg,
             i = A.frame_index[t]
             pressers = (active_lookup.get((w.window_id, int(t)), set())
                         if active_lookup is not None else set(w.presser_ids))
-            presser_mask = np.isin(A.player_ids, list(pressers))
             start_y = []
             for p in pressers:
                 f0 = int(first_press.get((w.window_id, p), w.start_frame))
@@ -151,9 +175,8 @@ def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg,
                 c = A.player_index.get(carrier, -1) if isinstance(carrier, str) else -1
                 att = np.flatnonzero(on & (A.team_ids == w.attacking_team_id) & ~A.is_gk)
                 att = att[att != c]
-                # Pressers are reserved for the carrier, so they cannot claim anyone else.
-                dfd = np.flatnonzero(on & (A.team_ids == w.defending_team_id) & ~A.is_gk
-                                     & ~presser_mask)
+                dfd = claimant_indices(
+                    A, i, w.defending_team_id, pressers, r_idx, cfg)
                 stable, exposures, spans, order = frame_stability(
                     r_xy, np.column_stack([A.x[i, att], A.y[i, att]]),
                     np.column_stack([A.x[i, dfd], A.y[i, dfd]]), cfg, start_y)
