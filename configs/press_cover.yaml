@@ -1,5 +1,6 @@
 # Press-and-cover coordination metrics. Initial defaults, all tunable.
-# Data location comes from dci.paths.data_root() ($DCI_DATA_ROOT or <repo>/sporting).
+# Data location comes from dci.paths.data_root()
+# ($DCI_DATA_ROOT or <repo>/sporting-refresh).
 
 output_dir: "data/press_cover"      # gitignored
 fps: 10
@@ -34,9 +35,11 @@ roles:
   lane_max_dist_m: 2.0
 
 sync:
-  coherence_threshold: 0.866
-  min_speed_mps: 0.5
-  arrived_radius_m: 1.5
+  lane_position_tolerance_m: 1.5    # perpendicular distance from the passing lane
+  runner_position_tolerance_m: 3.0  # distance from the runner's goal-side target
+  cover_position_tolerance_m: 4.0   # distance from the diagonal cover target
+  max_error_growth_mps: 0.5         # tolerated drift while inside the position tolerance
+  recovery_speed_min_mps: 0.25      # required closing rate when outside the tolerance
 
 stability:
   depth_front_m: 10.0

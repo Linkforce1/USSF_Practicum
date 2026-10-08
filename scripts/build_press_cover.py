@@ -50,9 +50,12 @@ def main():
     cfg = load_config(a.config)
     s = read_table("team_match_summary", cfg.output_dir)
     if len(s):
+        n_windows = s.n_windows.sum()
+        n_cover = n_windows - s.n_press_without_cover.sum()
         print(f"pooled over written matches: SR {s.n_sync_frames.sum() / s.n_eligible_sync_frames.sum():.3f}, "
               f"StabRate {s.n_stable_frames.sum() / s.n_eligible_stab_frames.sum():.3f}, "
-              f"press_without_cover {s.n_press_without_cover.sum() / s.n_windows.sum():.3f}")
+              f"cover_recognition {n_cover / n_windows:.3f} ({n_cover}/{n_windows}), "
+              f"press_without_cover {s.n_press_without_cover.sum() / n_windows:.3f}")
 
 
 if __name__ == "__main__":

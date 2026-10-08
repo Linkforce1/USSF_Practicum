@@ -22,14 +22,15 @@ ROLE_TAGS = {"presser": "P", "runner_tracker": "RT", "lane_blocker": "LN",
              "cover_behind": "CB", "holder": "H"}
 
 
-def _role_lookup(window) -> dict:
-    """player_id -> (role, reference player) from a role-table row, if it has roles."""
+def _role_lookup(window, active_pressers=()) -> dict:
+    """Frame-specific player role from a window summary and active pressers."""
     if not hasattr(window, "presser_ids"):
         return {}
-    out = {p: ("presser", None) for p in window.presser_ids}
+    players = set(window.presser_ids) | set(window.coverer_ids) | set(window.holder_ids)
+    out = {p: ("holder", None) for p in players}
     out.update({p: (k, ref) for p, k, ref in
                 zip(window.coverer_ids, window.coverer_types, window.coverer_refs)})
-    out.update({p: ("holder", None) for p in window.holder_ids})
+    out.update({p: ("presser", None) for p in active_pressers})
     return out
 
 
@@ -52,7 +53,7 @@ def _overlay_targets(ax, members, frame_id):
                    ec=col, lw=1.4, zorder=6)
 
 
-def _overlay_gaps(ax, pm, window, frame_id, cfg):
+def _overlay_gaps(ax, pm, window, frame_id, cfg, active_pressers, presser_start_y):
     """Remaining-line gaps at line depth (green safe / red exposed) and claim links.
 
     Returns the frame's stability (True/False) or None when it is not scoreable.
@@ -60,8 +61,9 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg):
     A = pm.arrays
     i = A.frame_index[int(frame_id)]
     line = pm.backline[pm.backline.frame_id == frame_id]
-    rest = [p for p in line.player_id if p not in set(window.presser_ids)]
-    if not rest:
+    active_pressers = set(active_pressers)
+    rest = [p for p in line.player_id if p not in active_pressers]
+    if not rest or not active_pressers:
         return None
     r = np.array([A.player_index[p] for p in rest])
     r_xy = np.column_stack([A.x[i, r], A.y[i, r]])
@@ -71,13 +73,11 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg):
     att = np.flatnonzero(on & (A.team_ids == window.attacking_team_id) & ~A.is_gk)
     att = att[att != c]
     dfd = np.flatnonzero(on & (A.team_ids == window.defending_team_id) & ~A.is_gk
-                         & ~np.isin(A.player_ids, list(window.presser_ids)))
-    i0 = A.frame_index[window.start_frame]
-    start_y = [A.y[i0, A.player_index[p]] for p in window.presser_ids]
+                         & ~np.isin(A.player_ids, list(active_pressers)))
     att_xy = np.column_stack([A.x[i, att], A.y[i, att]])
     def_xy = np.column_stack([A.x[i, dfd], A.y[i, dfd]])
-    stable, exposures, spans, _ = frame_stability(r_xy, att_xy, def_xy, cfg,
-                                                 [y for y in start_y if np.isfinite(y)])
+    stable, exposures, spans, _ = frame_stability(
+        r_xy, att_xy, def_xy, cfg, [y for y in presser_start_y if np.isfinite(y)])
     line_x, sc = r_xy[:, 0].mean(), cfg.stability
     ax.add_patch(plt.Rectangle((line_x - sc.depth_behind_m, -cfg.pitch_width_m / 2),
                                sc.depth_behind_m + sc.depth_front_m, cfg.pitch_width_m,
@@ -130,7 +130,15 @@ def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None, members
 
     rows = pf[pf.frame_id == frame_id].set_index("player_id")
     line = pm.backline[pm.backline.frame_id == frame_id]
-    role = _role_lookup(window)
+    active_pressers = {p for p in window.presser_ids
+                       if p in rows.index and bool(rows.at[p, "press"])}
+    role = _role_lookup(window, active_pressers)
+    presser_start_y = []
+    for p in active_pressers:
+        first = pf[(pf.player_id == p) & pf.press
+                   & pf.frame_id.between(window.start_frame, window.end_frame)].frame_id.min()
+        if np.isfinite(first):
+            presser_start_y.append(A.y[A.frame_index[int(first)], A.player_index[p]])
     for r in line.itertuples():
         j = A.player_index[r.player_id]
         kind, ref = role.get(r.player_id, (None, None))
@@ -151,7 +159,8 @@ def plot_press_frame(pm, pf, window, frame_id, cfg, ax=None, title=None, members
     ax.scatter(fr.ball_xn, fr.ball_yn, s=45, c=BALL, ec="white", lw=1, zorder=7)
     readout = ""
     if role:
-        stable = _overlay_gaps(ax, pm, window, frame_id, cfg)
+        stable = _overlay_gaps(ax, pm, window, frame_id, cfg,
+                               active_pressers, presser_start_y)
         readout += "   S=" + ("-" if stable is None else str(int(stable)))
     if members is not None:
         _overlay_targets(ax, members, frame_id)

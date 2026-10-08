@@ -14,7 +14,7 @@ and dynamic-event data.
 ├── src/                # reusable analysis code (data loading, features, models)
 ├── notebooks/          # exploratory notebooks
 ├── local/              # personal EDA / scratch notebooks (gitignored)
-└── sporting/           # SkillCorner dataset (local only, NOT in git — see Data)
+└── sporting-refresh/   # SkillCorner dataset (local only, NOT in git — see Data)
 ```
 
 ## Setup
@@ -48,9 +48,10 @@ python3 -m pytest tests/ -q        # pytest is in environment.yml / requirements
 python3 tests/test_adjacency.py    # same tests, no pytest needed
 ```
 
-The integration tests read three matches out of `sporting/` (`1001995`, `1245009`,
-`894227`); the synthetic tests need no data at all and are the ones that actually pin a
-rule. Both kinds matter — see the note at the top of `tests/test_adjacency.py`.
+The synthetic tests need no data and pin the metric rules. Integration fixtures
+must come from the current `sporting-refresh/` snapshot; legacy tests referencing
+the earlier `sporting/` match IDs need to be migrated before they can run against
+the refreshed data.
 
 ## Notebooks
 
@@ -84,7 +85,7 @@ least 80% of frames and a primary defensive phase on at least 80% of frames.
 Build both rates for one or more matches with:
 
 ```bash
-python3 scripts/build_coordination_rates.py --matches 853452
+python3 scripts/build_coordination_rates.py --matches 1728546
 python3 scripts/build_coordination_rates.py --all
 ```
 
@@ -106,9 +107,12 @@ two components from overwriting one another when joined.
 
 ## Data
 
-The `sporting/` folder holds the SkillCorner tracking data (per-match
-`tracking.csv`, ~10 FPS) and dynamic-event CSVs (off-ball runs, passing
-options, possessions, etc.), plus `matches.csv`. It is **not tracked in
-git** — per the sponsor data-use agreement, this dataset must never be
-uploaded to a public or online code repo or shared with third parties.
-Anyone working on this repo needs to obtain the data separately.
+The `sporting-refresh/` folder holds the refreshed SkillCorner data. Each match
+directory contains `tracking.parquet` (~10 FPS, including player positions),
+`lineup.csv`, and dynamic-event CSVs for off-ball runs, passing options, and
+player possessions. It is **not tracked in git** — per the sponsor data-use
+agreement, this dataset must never be uploaded to a public or online code repo
+or shared with third parties. Anyone working on this repo needs to obtain the
+data separately.
+
+Set `DCI_DATA_ROOT` to override this default for a different local snapshot.

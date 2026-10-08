@@ -8,9 +8,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def data_root() -> Path:
-    """The dataset root: $DCI_DATA_ROOT if set, else <repo>/sporting."""
+    """The dataset root: $DCI_DATA_ROOT if set, else <repo>/sporting-refresh."""
     v = os.environ.get(ENV_VAR)
-    return Path(v).expanduser() if v else REPO_ROOT / "sporting"
+    return Path(v).expanduser() if v else REPO_ROOT / "sporting-refresh"
 
 
 def match_dirs(root=None) -> list:

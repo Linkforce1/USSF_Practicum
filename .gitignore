@@ -34,6 +34,7 @@ venv/
 # (tracking + dynamic-event CSVs; more subfolders/files expected here)
 sporting/
 sporting_old/
+sporting-refresh/
 
 docs/column_inventory.csv
 docs/data_dictionary.md

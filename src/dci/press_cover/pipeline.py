@@ -4,9 +4,9 @@ Tables (parquet, one file per match under output_dir/<table>/<match_id>.parquet)
   press_windows       window timing, teams, and roles
   window_metrics      SR_window, SR_norm, presser_on_task_rate, StabRate_window, eligibility
   frame_metrics       per window frame: E_sync, I_unit, E_stab, S, n_exposed, E_scored
-  member_frames       per unit member and frame: target, C_target, OnTask, valid
+  member_frames       per unit member and frame: target, target-error rate, OnTask, valid
   exposures           per exposed gap and frame: gap edges, width, attacker, scored
-  team_match_summary  per team: windows, press_without_cover, pooled SR / SR_norm / StabRate
+  team_match_summary  per team: cover recognition, pooled SR / SR_norm / StabRate
 
 Sync and stability are scored over the same eligible windows (as in the
 holding-shape pipeline, dci.coordination_eligibility), so they can be combined:
@@ -37,7 +37,7 @@ TABLES = ("press_windows", "window_metrics", "frame_metrics", "member_frames",
 WINDOW_COLS = ["match_id", "period_id", "window_id", "start_frame", "end_frame", "n_frames",
                "n_press_frames", "defending_team_id", "attacking_team_id", "presser_ids",
                "presser_fallback", "coverer_ids", "coverer_types", "coverer_refs", "holder_ids",
-               "n_pressers", "n_coverers", "press_without_cover"]
+               "n_pressers", "n_coverers", "n_active_press_frames", "press_without_cover"]
 
 
 ELIGIBILITY_SCREENS = (
@@ -74,13 +74,15 @@ def check_components(metrics: pd.DataFrame) -> None:
 def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     """Per team per match counts and frame-weighted pooled rates.
 
-    press_without_cover is a share of all press windows.  Pooled SR, SR_norm
-    and StabRate use eligible windows only: SR and StabRate sum numerators and
-    denominators; SR_norm has no frame numerator, so it is the mean of window
-    SR_norm weighted by eligible sync frames.
+    Cover recognition and press_without_cover are complementary shares of all
+    press windows.  Pooled SR, SR_norm and StabRate use eligible windows only:
+    SR and StabRate sum numerators and denominators; SR_norm has no frame
+    numerator, so it is the mean of window SR_norm weighted by eligible sync
+    frames.
     """
     d = windows[["match_id", "window_id", "defending_team_id", "press_without_cover"]].merge(
         metrics, on="window_id")
+    d["cover_recognized"] = ~d.press_without_cover.astype(bool)
     e = d.eligible
     for c in ("n_sync_frames", "n_eligible_sync_frames", "n_stable_frames", "n_eligible_stab_frames"):
         d[c] = d[c].where(e, 0)
@@ -88,6 +90,7 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
     g = d.groupby(["match_id", "defending_team_id"])
     out = g.agg(n_windows=("window_id", "size"),
                 n_press_without_cover=("press_without_cover", "sum"),
+                n_cover_recognized_windows=("cover_recognized", "sum"),
                 n_eligible_windows=("eligible", "sum"),
                 n_sync_frames=("n_sync_frames", "sum"),
                 n_eligible_sync_frames=("n_eligible_sync_frames", "sum"),
@@ -95,6 +98,7 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
                 n_stable_frames=("n_stable_frames", "sum"),
                 n_eligible_stab_frames=("n_eligible_stab_frames", "sum")).reset_index()
     out["press_without_cover_share"] = out.n_press_without_cover / out.n_windows
+    out["cover_recognition_rate"] = out.n_cover_recognized_windows / out.n_windows
     with np.errstate(invalid="ignore", divide="ignore"):
         out["SR_pooled"] = out.n_sync_frames / out.n_eligible_sync_frames
         out["SR_norm_pooled"] = out.sr_norm_w / out.n_eligible_sync_frames
@@ -129,9 +133,9 @@ def run_match(match_id, cfg, root=None) -> dict:
     pf, windows = detect_presses(pm, cfg)
     if windows.empty:
         return {t: pd.DataFrame() for t in TABLES}
-    roles, _ = assign_roles(pm, pf, windows, cfg)
-    members, sync = window_sync(pm, roles, cfg)
-    stab_frames, exposures, _ = window_stability(pm, roles, cfg)
+    roles, role_frames = assign_roles(pm, pf, windows, cfg)
+    members, sync = window_sync(pm, roles, cfg, role_frames)
+    stab_frames, exposures, _ = window_stability(pm, roles, cfg, role_frames)
 
     frames = stab_frames.merge(unit_frames(members), on=["window_id", "frame_id"], how="left")
     frames["E_sync"] = frames.E_sync.astype("boolean").fillna(False).astype(bool)

@@ -1,13 +1,13 @@
 """Spatial stability: while the press is on, did the remaining back line leave an
 attacker unmarked in a gap?
 
-Per frame: remaining defenders R (back four minus pressers) sorted by y define
+Per frame: remaining defenders R (back four minus that frame's active pressers) sorted by y define
 interior gaps and two edge gaps.  An attacker (not the carrier) inside a gap's
 lateral span and the depth band around R is exposed unless claimed: the
 defending outfielder closest to the attacker's 2 m goal-side point is within
-8 m of the attacker.  Claimants are defending outfielders other than the
-window's pressers, who are reserved for the carrier.  A frame is stable when no
-gap is exposed; gap width alone never makes a frame unstable.
+8 m of the attacker.  Claimants are defending outfielders other than that
+frame's active pressers, who are reserved for the carrier.  A frame is stable
+when no gap is exposed; gap width alone never makes a frame unstable.
 """
 from __future__ import annotations
 
@@ -45,9 +45,11 @@ def claims(att_xy, def_xy, cfg):
     """Claiming defender index (or -1) and distance for each attacker.
 
     Many-to-one: each attacker's claimant is the defender closest to their
-    goal-side claim point.  One-to-one (default): a minimum-total-distance
-    assignment, so a defender claims at most one attacker per frame.  Either
-    way the claim only counts within claim_max_dist of the attacker.
+    goal-side claim point.  One-to-one (default): maximize the number of valid
+    claims, then minimize total distance to the goal-side claim points.  A
+    defender claims at most one attacker per frame, and attackers may remain
+    unmatched.  Either way a claim is valid only within claim_max_dist of the
+    attacker.
     """
     sc = cfg.stability
     if len(att_xy) == 0 or len(def_xy) == 0:
@@ -56,9 +58,18 @@ def claims(att_xy, def_xy, cfg):
     to_claim = np.hypot(def_xy[None, :, 0] - cx[:, None], def_xy[None, :, 1] - cy[:, None])
     to_att = np.hypot(def_xy[None, :, 0] - att_xy[:, None, 0], def_xy[None, :, 1] - att_xy[:, None, 1])
     if sc.one_to_one_claims:
-        rows, cols = linear_sum_assignment(to_claim)
+        valid = to_att <= sc.claim_max_dist_m
+        # Add one dummy column per attacker so leaving an attacker unclaimed is
+        # always possible. One dummy costs more than all valid-distance costs
+        # combined, making claim count primary and distance the tie-breaker.
+        max_valid_cost = to_claim[valid].max() if valid.any() else 0.0
+        unmatched_cost = len(att_xy) * (max_valid_cost + 1.0) + 1.0
+        cost = np.full((len(att_xy), len(def_xy) + len(att_xy)), unmatched_cost)
+        cost[:, :len(def_xy)] = np.where(valid, to_claim, 2.0 * unmatched_cost)
+        rows, cols = linear_sum_assignment(cost)
         j = np.full(len(att_xy), -1)
-        j[rows] = cols
+        matched = cols < len(def_xy)
+        j[rows[matched]] = cols[matched]
     else:
         j = to_claim.argmin(axis=1)
     d = np.where(j >= 0, to_att[np.arange(len(att_xy)), np.maximum(j, 0)], np.inf)
@@ -95,28 +106,45 @@ def frame_stability(r_xy, att_xy, def_xy, cfg, presser_start_y=()):
     return not exposures, exposures, spans, order
 
 
-def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Frame stability, exposure log, and per-window StabRate."""
+def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg,
+                     role_frames: pd.DataFrame | None = None
+                     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Frame stability, exposure log, and per-window StabRate.
+
+    ``role_frames`` makes presser removal frame-specific.  The fallback without
+    it retains the legacy fixed-window behavior for external callers.
+    """
     A = pm.arrays
     fr = pm.frames.set_index("frame_id")
     line_by_frame = {f: g for f, g in pm.backline.groupby("frame_id")}
+    if role_frames is not None and len(role_frames):
+        active_rows = role_frames[role_frames.is_presser]
+        active_lookup = {(wid, int(f)): set(g.player_id)
+                         for (wid, f), g in active_rows.groupby(["window_id", "frame_id"])}
+        first_press = active_rows.groupby(["window_id", "player_id"]).frame_id.min().to_dict()
+    else:
+        active_lookup, first_press = None, {}
     frame_rows, exp_rows, win_rows = [], [], []
     for w in roles.itertuples():
-        pressers = set(w.presser_ids)
-        presser_mask = np.isin(A.player_ids, list(pressers))
-        i0 = A.frame_index[w.start_frame]
-        start_y = [A.y[i0, A.player_index[p]] for p in pressers]
-        start_y = [y for y in start_y if np.isfinite(y)]
         n_e = n_s = 0
         for t in range(w.start_frame, w.end_frame + 1):
             i = A.frame_index[t]
+            pressers = (active_lookup.get((w.window_id, int(t)), set())
+                        if active_lookup is not None else set(w.presser_ids))
+            presser_mask = np.isin(A.player_ids, list(pressers))
+            start_y = []
+            for p in pressers:
+                f0 = int(first_press.get((w.window_id, p), w.start_frame))
+                y = A.y[A.frame_index[f0], A.player_index[p]]
+                if np.isfinite(y):
+                    start_y.append(y)
             line = line_by_frame.get(t)
             rest = [] if line is None else [p for p in line.player_id if p not in pressers]
             r_idx = np.array([A.player_index[p] for p in rest], int)
             r_xy = np.column_stack([A.x[i, r_idx], A.y[i, r_idx]]) if len(r_idx) else np.empty((0, 2))
-            eligible = len(r_idx) > 0 and np.isfinite(r_xy).all()
+            eligible = bool(pressers) and len(r_idx) > 0 and np.isfinite(r_xy).all()
             row = {"window_id": w.window_id, "frame_id": t, "E_stab": eligible,
-                   "S": np.nan, "n_exposed": 0}
+                   "S": np.nan, "n_exposed": 0, "n_active_pressers": len(pressers)}
             if eligible:
                 on = ~np.isnan(A.x[i])
                 carrier = fr.at[t, "carrier_id"]
