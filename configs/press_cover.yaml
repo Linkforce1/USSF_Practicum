@@ -44,4 +44,4 @@ stability:
   claim_offset_m: 2.0
   claim_max_dist_m: 8.0
   edge_gap_mode: "presser_start"    # "presser_start" or "touchline"
-  one_to_one_claims: false
+  one_to_one_claims: true          # a defender can claim at most one attacker per frame

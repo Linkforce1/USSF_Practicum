@@ -2,11 +2,21 @@
 
 Tables (parquet, one file per match under output_dir/<table>/<match_id>.parquet):
   press_windows       window timing, teams, and roles
-  window_metrics      SR_window, SR_norm, presser_on_task_rate, StabRate_window + counts
-  frame_metrics       per window frame: E_sync, I_unit, E_stab, S, n_exposed
+  window_metrics      SR_window, SR_norm, presser_on_task_rate, StabRate_window, eligibility
+  frame_metrics       per window frame: E_sync, I_unit, E_stab, S, n_exposed, E_scored
   member_frames       per unit member and frame: target, C_target, OnTask, valid
-  exposures           per exposed gap and frame: gap edges, width, attacker
+  exposures           per exposed gap and frame: gap edges, width, attacker, scored
   team_match_summary  per team: windows, press_without_cover, pooled SR / SR_norm / StabRate
+
+Sync and stability are scored over the same eligible windows (as in the
+holding-shape pipeline, dci.coordination_eligibility), so they can be combined:
+a window is eligible when it has at least one coverer and at least one
+scoreable frame for both sync and stability.  Ineligible windows keep their
+frame-level tables for debugging but have NA rates and are left out of pooling.
+
+Within a window both rates use the same frames: E_scored = E_sync and E_stab,
+matching the holding-shape outcome where both rates always score identical
+frames.  Sync defines the window set; stability is counted only on E_scored.
 """
 from __future__ import annotations
 
@@ -19,7 +29,7 @@ from .detection import detect_presses
 from .preprocess import preprocess_match
 from .roles import assign_roles
 from .stability import window_stability
-from .sync import unit_frames, window_sync
+from .sync import sr_norm, unit_frames, window_sync
 
 TABLES = ("press_windows", "window_metrics", "frame_metrics", "member_frames",
           "exposures", "team_match_summary")
@@ -30,19 +40,55 @@ WINDOW_COLS = ["match_id", "period_id", "window_id", "start_frame", "end_frame",
                "n_pressers", "n_coverers", "press_without_cover"]
 
 
+ELIGIBILITY_SCREENS = (
+    ("no coverer", lambda m: m.n_coverers > 0),
+    ("no scoreable sync frame", lambda m: m.n_eligible_sync_frames > 0),
+    ("no scoreable stability frame", lambda m: m.n_eligible_stab_frames > 0),
+)
+RATE_COLS = ("SR_window", "SR_norm", "StabRate_window")
+
+
+def apply_eligibility(metrics: pd.DataFrame) -> pd.DataFrame:
+    """Flag the shared sync/stability window set and blank rates outside it."""
+    m = metrics.copy()
+    failed = pd.DataFrame({name: ~rule(m) for name, rule in ELIGIBILITY_SCREENS}, index=m.index)
+    m["eligible"] = ~failed.any(axis=1)
+    m["ineligible_reason"] = failed.apply(lambda r: ", ".join(r.index[r.to_numpy()]), axis=1)
+    m.loc[~m.eligible, list(RATE_COLS)] = np.nan
+    check_components(m)
+    return m
+
+
+def check_components(metrics: pd.DataFrame) -> None:
+    """Raise unless every eligible window has both rates in [0, 1]."""
+    e = metrics.loc[metrics.eligible, ["SR_window", "StabRate_window"]]
+    if e.isna().any(axis=None):
+        raise ValueError("an eligible window lacks a sync or stability rate")
+    el = metrics[metrics.eligible]
+    if not el.n_eligible_sync_frames.eq(el.n_eligible_stab_frames).all():
+        raise ValueError("sync and stability must score the same frames in eligible windows")
+    if not e.apply(lambda s: s.between(0.0, 1.0)).all(axis=None):
+        raise ValueError("component rates must lie in [0, 1]")
+
+
 def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     """Per team per match counts and frame-weighted pooled rates.
 
-    Pooled SR and StabRate sum numerators and denominators across windows.
-    SR_norm has no frame numerator, so its pooled value is the mean of window
+    press_without_cover is a share of all press windows.  Pooled SR, SR_norm
+    and StabRate use eligible windows only: SR and StabRate sum numerators and
+    denominators; SR_norm has no frame numerator, so it is the mean of window
     SR_norm weighted by eligible sync frames.
     """
     d = windows[["match_id", "window_id", "defending_team_id", "press_without_cover"]].merge(
         metrics, on="window_id")
+    e = d.eligible
+    for c in ("n_sync_frames", "n_eligible_sync_frames", "n_stable_frames", "n_eligible_stab_frames"):
+        d[c] = d[c].where(e, 0)
     d["sr_norm_w"] = d.SR_norm.fillna(0) * d.n_eligible_sync_frames
     g = d.groupby(["match_id", "defending_team_id"])
     out = g.agg(n_windows=("window_id", "size"),
                 n_press_without_cover=("press_without_cover", "sum"),
+                n_eligible_windows=("eligible", "sum"),
                 n_sync_frames=("n_sync_frames", "sum"),
                 n_eligible_sync_frames=("n_eligible_sync_frames", "sum"),
                 sr_norm_w=("sr_norm_w", "sum"),
@@ -56,6 +102,27 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
     return out.drop(columns="sr_norm_w")
 
 
+def shared_frame_rates(frames: pd.DataFrame, sync: pd.DataFrame) -> pd.DataFrame:
+    """SR and StabRate per window, both counted only on shared frames (E_scored)."""
+    f = frames.assign(_insync=frames.E_scored & frames.I_unit.fillna(False).astype(bool),
+                      _stable=frames.E_scored & frames.S.eq(1.0))
+    c = (f.groupby("window_id")
+          .agg(n_scored=("E_scored", "sum"), n_sync_frames=("_insync", "sum"),
+               n_stable_frames=("_stable", "sum"))
+          .reset_index())
+    c = c.astype({"n_scored": int, "n_sync_frames": int, "n_stable_frames": int})
+    c["n_eligible_sync_frames"] = c.n_scored.where(
+        c.window_id.map(sync.set_index("window_id").n_coverers) > 0, 0)
+    c["n_eligible_stab_frames"] = c.n_scored
+    with np.errstate(invalid="ignore", divide="ignore"):
+        c["SR_window"] = c.n_sync_frames / c.n_eligible_sync_frames.where(c.n_eligible_sync_frames > 0)
+        c["StabRate_window"] = c.n_stable_frames / c.n_scored.where(c.n_scored > 0)
+    out = sync.drop(columns=["n_eligible_sync_frames", "n_sync_frames", "SR_window", "SR_norm"])
+    out = out.merge(c.drop(columns="n_scored"), on="window_id", how="left")
+    out["SR_norm"] = [sr_norm(sr, n) for sr, n in zip(out.SR_window, out.n_unit)]
+    return out
+
+
 def run_match(match_id, cfg, root=None) -> dict:
     """All output tables for one match (empty tables when it has no press windows)."""
     pm = preprocess_match(match_id, cfg, root)
@@ -64,15 +131,21 @@ def run_match(match_id, cfg, root=None) -> dict:
         return {t: pd.DataFrame() for t in TABLES}
     roles, _ = assign_roles(pm, pf, windows, cfg)
     members, sync = window_sync(pm, roles, cfg)
-    stab_frames, exposures, stab = window_stability(pm, roles, cfg)
+    stab_frames, exposures, _ = window_stability(pm, roles, cfg)
 
-    metrics = sync.merge(stab, on="window_id")
     frames = stab_frames.merge(unit_frames(members), on=["window_id", "frame_id"], how="left")
-    frames["E_sync"] = frames.E_sync.astype("boolean").fillna(False)
+    frames["E_sync"] = frames.E_sync.astype("boolean").fillna(False).astype(bool)
     frames["I_unit"] = frames.I_unit.astype("boolean")
     no_cover = frames.window_id.isin(set(roles.loc[roles.n_coverers == 0, "window_id"]))
     frames.loc[no_cover, "E_sync"] = False
     frames.loc[no_cover, "I_unit"] = pd.NA
+    frames["E_scored"] = frames.E_stab.astype(bool) & frames.E_sync
+    if len(exposures):
+        scored = frames.set_index(["window_id", "frame_id"]).E_scored
+        exposures["scored"] = scored.reindex(
+            pd.MultiIndex.from_frame(exposures[["window_id", "frame_id"]])).to_numpy()
+
+    metrics = apply_eligibility(shared_frame_rates(frames, sync))
     return {
         "press_windows": roles[WINDOW_COLS],
         "window_metrics": metrics,

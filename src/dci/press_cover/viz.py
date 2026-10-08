@@ -70,7 +70,8 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg):
     c = A.player_index.get(fr.carrier_id, -1) if isinstance(fr.carrier_id, str) else -1
     att = np.flatnonzero(on & (A.team_ids == window.attacking_team_id) & ~A.is_gk)
     att = att[att != c]
-    dfd = np.flatnonzero(on & (A.team_ids == window.defending_team_id) & ~A.is_gk)
+    dfd = np.flatnonzero(on & (A.team_ids == window.defending_team_id) & ~A.is_gk
+                         & ~np.isin(A.player_ids, list(window.presser_ids)))
     i0 = A.frame_index[window.start_frame]
     start_y = [A.y[i0, A.player_index[p]] for p in window.presser_ids]
     att_xy = np.column_stack([A.x[i, att], A.y[i, att]])
@@ -85,11 +86,12 @@ def _overlay_gaps(ax, pm, window, frame_id, cfg):
     for g, (lo, hi, _, _) in enumerate(spans):
         ax.plot([line_x, line_x], [lo, hi], color=EXPOSED if g in bad else SAFE, lw=3,
                 alpha=.75, solid_capstyle="butt", zorder=2)
-    claimed_by, _ = claims(att_xy, def_xy, cfg)
+    band = np.flatnonzero((att_xy[:, 0] >= line_x - sc.depth_behind_m)
+                          & (att_xy[:, 0] <= line_x + sc.depth_front_m))
+    claimed_by = np.full(len(att_xy), -1)
+    claimed_by[band], _ = claims(att_xy[band], def_xy, cfg)
     in_gap = {k for g, (lo, hi, _, _) in enumerate(spans)
-              for k in np.flatnonzero((att_xy[:, 1] > lo) & (att_xy[:, 1] < hi)
-                                      & (att_xy[:, 0] >= line_x - sc.depth_behind_m)
-                                      & (att_xy[:, 0] <= line_x + sc.depth_front_m))}
+              for k in band if lo < att_xy[k, 1] < hi}
     for k in in_gap:
         if claimed_by[k] >= 0:
             j = claimed_by[k]

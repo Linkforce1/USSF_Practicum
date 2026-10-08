@@ -5,8 +5,9 @@ Per frame: remaining defenders R (back four minus pressers) sorted by y define
 interior gaps and two edge gaps.  An attacker (not the carrier) inside a gap's
 lateral span and the depth band around R is exposed unless claimed: the
 defending outfielder closest to the attacker's 2 m goal-side point is within
-8 m of the attacker.  A frame is stable when no gap is exposed; gap width alone
-never makes a frame unstable.
+8 m of the attacker.  Claimants are defending outfielders other than the
+window's pressers, who are reserved for the carrier.  A frame is stable when no
+gap is exposed; gap width alone never makes a frame unstable.
 """
 from __future__ import annotations
 
@@ -41,7 +42,13 @@ def gaps(r_y, cfg, presser_start_y=()):
 
 
 def claims(att_xy, def_xy, cfg):
-    """Claiming defender index (or -1) and distance for each attacker."""
+    """Claiming defender index (or -1) and distance for each attacker.
+
+    Many-to-one: each attacker's claimant is the defender closest to their
+    goal-side claim point.  One-to-one (default): a minimum-total-distance
+    assignment, so a defender claims at most one attacker per frame.  Either
+    way the claim only counts within claim_max_dist of the attacker.
+    """
     sc = cfg.stability
     if len(att_xy) == 0 or len(def_xy) == 0:
         return np.full(len(att_xy), -1), np.full(len(att_xy), np.inf)
@@ -74,7 +81,11 @@ def frame_stability(r_xy, att_xy, def_xy, cfg, presser_start_y=()):
     order = np.argsort(r_xy[:, 1])
     spans = gaps(r_xy[order, 1], cfg, presser_start_y)
     in_band = (att_xy[:, 0] >= line_x - sc.depth_behind_m) & (att_xy[:, 0] <= line_x + sc.depth_front_m)
-    claimed_by, dist = claims(att_xy, def_xy, cfg)
+    # Claims are resolved among depth-band attackers only, so with one-to-one
+    # claims a defender is not used up by an attacker far from the line.
+    claimed_by, dist = np.full(len(att_xy), -1), np.full(len(att_xy), np.inf)
+    band = np.flatnonzero(in_band)
+    claimed_by[band], dist[band] = claims(att_xy[band], def_xy, cfg)
     exposures = []
     for g, (lo, hi, _, _) in enumerate(spans):
         inside = np.flatnonzero(in_band & (att_xy[:, 1] > lo) & (att_xy[:, 1] < hi))
@@ -92,6 +103,7 @@ def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg) -> tuple[pd.DataF
     frame_rows, exp_rows, win_rows = [], [], []
     for w in roles.itertuples():
         pressers = set(w.presser_ids)
+        presser_mask = np.isin(A.player_ids, list(pressers))
         i0 = A.frame_index[w.start_frame]
         start_y = [A.y[i0, A.player_index[p]] for p in pressers]
         start_y = [y for y in start_y if np.isfinite(y)]
@@ -111,7 +123,9 @@ def window_stability(pm: PressMatch, roles: pd.DataFrame, cfg) -> tuple[pd.DataF
                 c = A.player_index.get(carrier, -1) if isinstance(carrier, str) else -1
                 att = np.flatnonzero(on & (A.team_ids == w.attacking_team_id) & ~A.is_gk)
                 att = att[att != c]
-                dfd = np.flatnonzero(on & (A.team_ids == w.defending_team_id) & ~A.is_gk)
+                # Pressers are reserved for the carrier, so they cannot claim anyone else.
+                dfd = np.flatnonzero(on & (A.team_ids == w.defending_team_id) & ~A.is_gk
+                                     & ~presser_mask)
                 stable, exposures, spans, order = frame_stability(
                     r_xy, np.column_stack([A.x[i, att], A.y[i, att]]),
                     np.column_stack([A.x[i, dfd], A.y[i, dfd]]), cfg, start_y)
