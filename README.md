@@ -81,15 +81,20 @@ least 80% of frames and a primary defensive phase on at least 80% of frames.
 - `StabilityRate` scores how consistently all six line pairs maintain their
   reference spacing. Reference tables can be supplied separately so a
   calibration sample can score held-out matches.
+- `DCI_window` is the equal-weight geometric mean of the two window rates,
+  the same combination used by every scenario. `DCI_window_smoothed` applies
+  (k + 0.5) / (n + 1) to the frame counts first, and the team-match
+  `DCI_pooled` is the geometric mean of the pooled rates.
 
-Build both rates for one or more matches with:
+Build both rates and DCI for one or more matches with:
 
 ```bash
 python3 scripts/build_coordination_rates.py --matches 1728546
 python3 scripts/build_coordination_rates.py --all
 ```
 
-The output is one row per eligible Phase 3 window. Synchronization counts use
+The output is one row per eligible Phase 3 window, plus a team-match table
+(`coordination_rates_team_match.parquet`). Synchronization counts use
 the `*_sync_*` namespace and stability counts use `*_stab_*`, preventing the
 two components from overwriting one another when joined.
 
