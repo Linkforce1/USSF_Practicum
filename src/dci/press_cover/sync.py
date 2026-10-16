@@ -218,14 +218,15 @@ def window_sync(pm: PressMatch, roles: pd.DataFrame, cfg,
 
 
 def unit_frames(members: pd.DataFrame) -> pd.DataFrame:
-    """Frame-level E(t) and I_unit(t) from the per-member table."""
+    """Frame-level E(t), I_unit(t) and unit size from the per-member table."""
     m = members.assign(ok=members.on_task & members.valid,
                        is_presser=members.role.eq("presser"),
                        is_coverer=~members.role.eq("presser"))
     return (m.groupby(["window_id", "frame_id"])
              .agg(_valid=("valid", "all"), I_unit=("ok", "all"),
                   _has_presser=("is_presser", "any"),
-                  _has_coverer=("is_coverer", "any"))
+                  _has_coverer=("is_coverer", "any"),
+                  n_unit_frame=("player_id", "size"))
              .assign(E_sync=lambda x: x._valid & x._has_presser & x._has_coverer)
              .drop(columns=["_valid", "_has_presser", "_has_coverer"])
              .reset_index())

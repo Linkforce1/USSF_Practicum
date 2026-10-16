@@ -129,6 +129,10 @@ def build_one(job) -> dict:
             "n_joint_frames": (
                 int(eligible.n_joint_frames.sum()) if not eligible.empty else 0
             ),
+            "sr_norm_weighted": (
+                float((eligible.SR_norm * eligible.n_scored_frames).sum())
+                if not eligible.empty else 0.0
+            ),
         }
     except Exception as exc:
         return {
@@ -261,6 +265,8 @@ def main() -> None:
     n_sync = sum(r["n_sync_frames"] for r in complete)
     n_stable = sum(r["n_stable_frames"] for r in complete)
     n_joint = sum(r["n_joint_frames"] for r in complete)
+    sr_norm_pooled = rate(sum(r["sr_norm_weighted"] for r in complete), n_scored)
+    stab_pooled = rate(n_stable, n_scored)
 
     print(
         f"{len(complete)}/{len(selected)} {args.split} matches built, "
@@ -268,8 +274,9 @@ def main() -> None:
     )
     print(
         f"pooled over this split: SR {rate(n_sync, n_scored):.3f}, "
-        f"StabRate {rate(n_stable, n_scored):.3f}, "
-        f"DCI {rate(n_joint, n_scored):.3f}, "
+        f"SR_norm {sr_norm_pooled:.3f}, StabRate {stab_pooled:.3f}, "
+        f"DCI {np.sqrt(sr_norm_pooled * stab_pooled):.3f}, "
+        f"JointRate {rate(n_joint, n_scored):.3f}, "
         f"cover_recognition {rate(n_windows - n_without_cover, n_windows):.3f}"
     )
     print(f"cache: {output_dir}")
