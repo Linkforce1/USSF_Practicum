@@ -21,6 +21,7 @@ pymc
 arviz
 python-dotenv
 requests
+tqdm                   # progress bars for split-aware batch builds
 black
 pytest                 # tests/ -- `python3 -m pytest tests/ -q`
 

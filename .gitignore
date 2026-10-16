@@ -34,12 +34,15 @@ venv/
 # (tracking + dynamic-event CSVs; more subfolders/files expected here)
 sporting/
 sporting_old/
+sporting-refresh/
 
 docs/column_inventory.csv
 docs/data_dictionary.md
 docs/DCI_Execution_Plan.pdf
 
-tests
+tests/*
+!tests/test_press_cover_stability.py
+!tests/test_press_cover_pipeline.py
 
 # Derived window tables (built from tracking) -- never push
 data/
