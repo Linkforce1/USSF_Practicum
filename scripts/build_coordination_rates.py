@@ -1,6 +1,6 @@
 """Build Phase 4/5 coordination rates (sync rate, stability rate) and the
-Phase 6 combined rate for a set of matches and write per-window tables to
-parquet.
+Phase 6 DCI for a set of matches.  Writes the per-window table and a
+team-match table (pooled rates and DCI_pooled) beside it as parquet.
 
     python3 scripts/build_coordination_rates.py              # seeded 10-match sample
     python3 scripts/build_coordination_rates.py --all         # every match
@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from dci.coordination import add_coordination_rate                         # noqa: E402
+from dci.coordination import add_coordination_rate, team_match_dci     # noqa: E402
 from dci.coordination_eligibility import eligible_windows                 # noqa: E402
 from dci.paths import data_root, match_dirs                                # noqa: E402
 from dci.preparation import prepare_match                                  # noqa: E402
@@ -68,10 +68,13 @@ def main():
         Path(__file__).resolve().parents[1] / "data" / "coordination_rates.parquet")
     out.parent.mkdir(parents=True, exist_ok=True)
     rates.to_parquet(out, index=False)
+    team_out = out.with_name(f"{out.stem}_team_match{out.suffix}")
+    team_match_dci(rates).to_parquet(team_out, index=False)
 
     print(f"\n{len(rates):,} windows from {rates.match_id.nunique()} matches -> {out}")
-    for col in ("sync_rate_unit", "stab_rate_unit", "coord_rate_unit"):
-        print(f"{col:<16} median {rates[col].median():.3f}, "
+    print(f"team-match DCI -> {team_out}")
+    for col in ("sync_rate_unit", "stab_rate_unit", "DCI_window", "DCI_window_smoothed"):
+        print(f"{col:<20} median {rates[col].median():.3f}, "
               f"zero in {rates[col].eq(0).sum():,} windows")
 
 
