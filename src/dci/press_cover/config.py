@@ -24,5 +24,18 @@ def load_config(path=None, **overrides) -> SimpleNamespace:
         raw = yaml.safe_load(f)
     raw.update(overrides)
     cfg = _namespace(raw)
+    if not isinstance(cfg.fps, (int, float)) or cfg.fps <= 0:
+        raise ValueError("fps must be a positive number")
+    smooth = cfg.preprocess.smoothing_window_frames
+    if not isinstance(smooth, int) or smooth < 3 or smooth % 2 == 0:
+        raise ValueError("preprocess.smoothing_window_frames must be an odd integer >= 3")
+    low = cfg.quality_control.low_reliability_max_scored_frames
+    reliable = cfg.quality_control.reliable_min_scored_frames
+    if (not isinstance(low, int) or not isinstance(reliable, int)
+            or low < 0 or reliable <= low):
+        raise ValueError(
+            "quality-control frame thresholds must be non-negative integers "
+            "with reliable_min_scored_frames greater than "
+            "low_reliability_max_scored_frames")
     cfg.output_dir = REPO_ROOT / cfg.output_dir
     return cfg

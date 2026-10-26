@@ -34,6 +34,12 @@ def player_velocity(tr: pd.DataFrame, fps: int = FPS,
                     smooth_window: int = SMOOTH_WINDOW,
                     polyorder: int = POLYORDER) -> pd.DataFrame:
     """Calculate centered Savitzky-Golay velocity within contiguous runs."""
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if smooth_window < 3 or smooth_window % 2 == 0:
+        raise ValueError("smooth_window must be an odd integer >= 3")
+    if polyorder < 0 or polyorder >= smooth_window:
+        raise ValueError("polyorder must be non-negative and less than smooth_window")
     d = frame_runs(tr)
     if d.empty:
         return d.assign(vx=pd.Series(dtype=float), vy=pd.Series(dtype=float),
@@ -61,6 +67,10 @@ def velocity_quality(vel: pd.DataFrame, max_speed: float = MAX_PLAUSIBLE_SPEED,
                      smooth_window: int = SMOOTH_WINDOW, fps: int = FPS,
                      glitch_min: int = GLITCH_MIN_PLAYERS) -> pd.DataFrame:
     """Flag raw jumps, whole-frame glitches, and implausible filtered speeds."""
+    if fps <= 0:
+        raise ValueError("fps must be positive")
+    if smooth_window < 3 or smooth_window % 2 == 0:
+        raise ValueError("smooth_window must be an odd integer >= 3")
     half = smooth_window // 2
     offsets = range(-half, half)            # a jump at f flags f-half .. f+half-1
     v = vel.sort_values(["run_id", "frame_id"]).copy()

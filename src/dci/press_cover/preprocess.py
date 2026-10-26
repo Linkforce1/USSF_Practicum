@@ -148,7 +148,12 @@ def _arrays(state: pd.DataFrame, frame_ids: np.ndarray, gks: set) -> FrameArrays
 def preprocess_match(match_id, cfg, root=None) -> PressMatch:
     """Load, normalise, and annotate one match for press detection."""
     match_dir = Path(root or data_root()) / str(match_id)
-    prepared = prepare_match(match_dir, n=cfg.backline.size)
+    prepared = prepare_match(
+        match_dir,
+        n=cfg.backline.size,
+        fps=cfg.fps,
+        smooth_window=cfg.preprocess.smoothing_window_frames,
+    )
     gks = all_goalkeepers(prepared.goalkeepers)
 
     state = prepared.player_state()

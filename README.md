@@ -78,25 +78,54 @@ least 80% of frames and a primary defensive phase on at least 80% of frames.
   frame. Two stationary defenders count as coordinated, a moving/stationary
   mismatch does not, and two moving defenders use direction and speed
   agreement. Joint-movement coverage is retained as a separate diagnostic.
-- `StabilityRate` scores how consistently all six line pairs maintain their
+- `StabilityRate` scores how consistently the three adjacent line pairs maintain their
   reference spacing. Reference tables can be supplied separately so a
   calibration sample can score held-out matches.
 - `DCI_window` is the equal-weight geometric mean of the two window rates,
   the same combination used by every scenario. `DCI_window_smoothed` applies
-  (k + 0.5) / (n + 1) to the frame counts first, and the team-match
-  `DCI_pooled` is the geometric mean of the pooled rates.
+  (k + 0.5) / (n + 1) to the frame counts first. Block team-match aggregation
+  counts every eligible frame-pair only once, pools synchronization and
+  stability separately, and reports their geometric mean as `DCI_team_match`.
+  The former overlapping-window result is retained only as the diagnostic
+  `DCI_rolling_weighted`.
 
 Build both rates and DCI for one or more matches with:
 
 ```bash
-python3 scripts/build_coordination_rates.py --matches 1728546
-python3 scripts/build_coordination_rates.py --all
+python scripts/build_block_stability_reference.py
+python scripts/build_coordination_rates.py --all
 ```
 
-The output is one row per eligible Phase 3 window, plus a team-match table
-(`coordination_rates_team_match.parquet`). Synchronization counts use
+The first command creates separate frozen WSL and NWSL spacing references and
+records their calibration matches in `data/block_stability_calibration`. The
+coordination builder uses those references by default and keeps the calibration
+matches out of outcome-ready output. Use `--include-calibration` only for
+descriptive scoring, not outcome validation. `--self-calibrate` retains the old
+same-match behavior for diagnostics only. The first frozen definition is versioned
+as `block-stability-v1`; each scored row also records the exact reference-file hash.
+
+Press-cover split caches use a strict manifest fingerprint covering the complete
+`dci` source tree, the split builder, dependency specifications, and the selected
+configuration. Cached-table reads reject incomplete, legacy, or stale manifests
+and report which fingerprinted files changed. Rebuild the split after any such
+change rather than mixing outputs from different pipeline versions.
+Press-cover preprocessing takes both tracking FPS and velocity-smoothing window
+directly from `configs/press_cover.yaml`; those values are validated and passed
+through the shared velocity calculations rather than duplicated downstream.
+The same file defines transparent press-window reliability bands. Press builds
+retain every score, label windows as ineligible, low, moderate, or reliable from
+their shared scored-frame count, and write a `quality_control` table per match.
+That table reports carrier and back-line coverage, carrier fallback use, scored
+frames, rejection reasons, and the reliability mix for each defending team.
+
+The output is one row per eligible Phase 3 window, plus a unique-frame team-match
+table (`coordination_rates_team_match.parquet`). Synchronization counts use
 the `*_sync_*` namespace and stability counts use `*_stab_*`, preventing the
 two components from overwriting one another when joined.
+The block builder also writes `coordination_rates_manifest.json` beside its two
+parquet outputs. This versioned run record includes the exact match set, method,
+10 FPS assumption, frozen-reference identities, full code/dependency fingerprint,
+output row counts and hashes, and either a complete or failed status.
 
 ### Implementation status
 

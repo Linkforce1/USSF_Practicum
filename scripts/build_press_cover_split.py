@@ -11,13 +11,12 @@ from that stream after development is removed.  The default seed is 42.
 
 Each split has an isolated output directory beneath
 ``data/press_cover_splits`` and a manifest recording its exact match ids and
-configuration hash.  Rebuilding a match replaces its tables; if a successful
+complete pipeline fingerprint. Rebuilding a match replaces its tables; if a successful
 rebuild produces an empty table, any stale file for that match is removed.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import random
 import sys
@@ -31,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from dci.press_cover.config import DEFAULT_CONFIG, load_config  # noqa: E402
+from dci.press_cover.cache import CACHE_SCHEMA_VERSION, cache_fingerprint  # noqa: E402
 from dci.press_cover.pipeline import TABLES, run_match, write_match  # noqa: E402
 from dci.press_cover.preprocess import list_matches  # noqa: E402
 
@@ -107,7 +107,7 @@ def build_one(job) -> dict:
 
         windows = tables["press_windows"]
         metrics = tables["window_metrics"]
-        eligible = metrics[metrics.eligible] if not metrics.empty else metrics
+        eligible = metrics[metrics.eligible] if "eligible" in metrics else metrics
         return {
             "match_id": str(match_id),
             "ok": True,
@@ -140,21 +140,6 @@ def build_one(job) -> dict:
             "ok": False,
             "error": repr(exc),
         }
-
-
-def config_digest(config_path: Path) -> str:
-    """Hash the configuration so a cache can be tied to its definitions."""
-    return hashlib.sha256(config_path.read_bytes()).hexdigest()
-
-
-def pipeline_digest() -> str:
-    """Hash press-cover source files so stale caches can be detected."""
-    digest = hashlib.sha256()
-    package = ROOT / "src" / "dci" / "press_cover"
-    for path in sorted(package.glob("*.py")):
-        digest.update(path.name.encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 def write_manifest(output_dir: Path, payload: dict) -> None:
@@ -199,16 +184,16 @@ def main() -> None:
     config_path = config_path.resolve()
     selected, selection = select_matches(args.split, args.seed)
 
+    fingerprint = cache_fingerprint(config_path)
     manifest = {
-        "schema_version": 1,
+        "schema_version": CACHE_SCHEMA_VERSION,
         "status": "building",
         "split": args.split,
         "seed": args.seed if args.split != "all" else None,
         "match_count": len(selected),
         "match_ids": selected,
         "config_path": str(config_path),
-        "config_sha256": config_digest(config_path),
-        "pipeline_sha256": pipeline_digest(),
+        "fingerprint": fingerprint,
         **selection,
     }
     write_manifest(output_dir, manifest)
@@ -251,6 +236,13 @@ def main() -> None:
 
     errors = [result for result in results if not result["ok"]]
     complete = [result for result in results if result["ok"]]
+    final_fingerprint = cache_fingerprint(config_path)
+    if final_fingerprint["combined_sha256"] != fingerprint["combined_sha256"]:
+        errors.append({
+            "match_id": "pipeline",
+            "ok": False,
+            "error": "pipeline or configuration changed while the cache was building",
+        })
     manifest.update(
         status="failed" if errors else "complete",
         completed_match_count=len(complete),

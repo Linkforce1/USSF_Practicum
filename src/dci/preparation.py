@@ -7,7 +7,8 @@ from pathlib import Path
 import pandas as pd
 
 from .adjacency import defensive_line
-from .kinematics import player_velocity, rotate_velocity, velocity_quality
+from .kinematics import (FPS, SMOOTH_WINDOW, player_velocity, rotate_velocity,
+                         velocity_quality)
 from .tracking import (attack_direction, defending_team, frame_rotation,
                        goalkeeper_ids, load_tracking, normalise_direction)
 
@@ -68,7 +69,9 @@ def _fixed_defending_frames(tracking: pd.DataFrame, def_team) -> pd.DataFrame:
 
 
 def prepare_match(match_dir, n: int = 4, *, def_team=None,
-                  tracking: pd.DataFrame | None = None) -> PreparedMatch:
+                  tracking: pd.DataFrame | None = None,
+                  fps: float = FPS,
+                  smooth_window: int = SMOOTH_WINDOW) -> PreparedMatch:
     """Prepare one match once for windows, metrics, threats, and visualization.
 
     When ``def_team`` is supplied, coordinates and line detection follow that
@@ -88,7 +91,9 @@ def prepare_match(match_dir, n: int = 4, *, def_team=None,
     line["match_id"] = match_dir.name
 
     velocity = rotate_velocity(
-        velocity_quality(player_velocity(tr)),
+        velocity_quality(
+            player_velocity(tr, fps=fps, smooth_window=smooth_window),
+            fps=fps, smooth_window=smooth_window),
         rotation.assign(match_id=match_dir.name),
     )
     line_velocity = line.merge(

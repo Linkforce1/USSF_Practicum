@@ -10,6 +10,8 @@ Tables (parquet, one file per match under output_dir/<table>/<match_id>.parquet)
   exposures           per exposed gap and frame: gap edges, width, attacker, scored
   team_match_summary  per team: cover recognition, pooled SR / SR_norm / StabRate /
                       DCI / JointRate
+  quality_control     per team-match carrier/back-line coverage, fallback use,
+                      scored-frame counts, rejection reasons, and reliability mix
 
 DCI is the geometric mean of the window sync and stability rates, the same
 combination as the block-defence scenario (dci.coordination.coordination_rate):
@@ -43,7 +45,7 @@ from .stability import window_stability
 from .sync import sr_norm, unit_frames, window_sync
 
 TABLES = ("press_windows", "window_metrics", "frame_metrics", "member_frames",
-          "exposures", "team_match_summary")
+          "exposures", "team_match_summary", "quality_control")
 
 WINDOW_COLS = ["match_id", "period_id", "window_id", "start_frame", "end_frame", "n_frames",
                "n_press_frames", "defending_team_id", "attacking_team_id", "presser_ids",
@@ -79,6 +81,28 @@ def apply_eligibility(metrics: pd.DataFrame) -> pd.DataFrame:
     m["DCI_window"] = geometric_dci(m, "SR_norm", "StabRate_window")
     m["DCI_window_smoothed"] = geometric_dci(m, "_sr_norm_s", "_stab_s")
     return m.drop(columns=["_sr_norm_s", "_stab_s"])
+
+
+def add_reliability(metrics: pd.DataFrame, windows: pd.DataFrame, cfg) -> pd.DataFrame:
+    """Attach transparent evidence-strength labels without excluding windows."""
+    m = metrics.copy()
+    n_frames = windows.set_index("window_id").n_frames
+    m["n_window_frames"] = m.window_id.map(n_frames).astype(int)
+    m["scored_frame_share"] = (
+        m.n_scored_frames / m.n_window_frames.where(m.n_window_frames > 0))
+    m["scored_seconds"] = m.n_scored_frames / cfg.fps
+
+    low_max = cfg.quality_control.low_reliability_max_scored_frames
+    reliable_min = cfg.quality_control.reliable_min_scored_frames
+    m["reliability_status"] = np.select(
+        [~m.eligible, m.n_scored_frames <= low_max,
+         m.n_scored_frames < reliable_min],
+        ["ineligible", "low", "moderate"],
+        default="reliable",
+    )
+    m["reliable_for_analysis"] = (
+        m.eligible & m.n_scored_frames.ge(reliable_min))
+    return m
 
 
 def check_components(metrics: pd.DataFrame) -> None:
@@ -117,6 +141,10 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
         d[c] = d[c].where(e, 0)
     d["n_scored_frames"] = d.n_eligible_sync_frames
     d["sr_norm_w"] = d.SR_norm.fillna(0) * d.n_eligible_sync_frames
+    reliability = (d.reliability_status if "reliability_status" in d
+                   else pd.Series("", index=d.index))
+    for status in ("ineligible", "low", "moderate", "reliable"):
+        d[f"_{status}"] = reliability.eq(status)
     g = d.groupby(["match_id", "defending_team_id"])
     out = g.agg(n_windows=("window_id", "size"),
                 n_press_without_cover=("press_without_cover", "sum"),
@@ -128,9 +156,14 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
                 n_stable_frames=("n_stable_frames", "sum"),
                 n_eligible_stab_frames=("n_eligible_stab_frames", "sum"),
                 n_joint_frames=("n_joint_frames", "sum"),
-                n_scored_frames=("n_scored_frames", "sum")).reset_index()
+                n_scored_frames=("n_scored_frames", "sum"),
+                n_ineligible_windows=("_ineligible", "sum"),
+                n_low_reliability_windows=("_low", "sum"),
+                n_moderate_reliability_windows=("_moderate", "sum"),
+                n_reliable_windows=("_reliable", "sum")).reset_index()
     out["press_without_cover_share"] = out.n_press_without_cover / out.n_windows
     out["cover_recognition_rate"] = out.n_cover_recognized_windows / out.n_windows
+    out["reliable_window_share"] = out.n_reliable_windows / out.n_windows
     with np.errstate(invalid="ignore", divide="ignore"):
         out["SR_pooled"] = out.n_sync_frames / out.n_eligible_sync_frames
         out["SR_norm_pooled"] = out.sr_norm_w / out.n_eligible_sync_frames
@@ -138,6 +171,101 @@ def team_match_summary(windows: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataF
         out["JointRate_pooled"] = out.n_joint_frames / out.n_scored_frames
     out["DCI_pooled"] = geometric_dci(out, "SR_norm_pooled", "StabRate_pooled")
     return out.drop(columns="sr_norm_w")
+
+
+def quality_control_table(pm, windows: pd.DataFrame, metrics: pd.DataFrame,
+                          cfg) -> pd.DataFrame:
+    """Build one transparent quality-control row per defensive team and match."""
+    f = pm.frames.copy()
+    f["carrier_known"] = f.carrier_id.notna()
+    f["carrier_from_possession"] = f.carrier_source.eq("possession") & f.carrier_known
+    f["carrier_from_fallback"] = f.carrier_source.eq("fallback") & f.carrier_known
+    f["carrier_missing"] = ~f.carrier_known
+    f["carrier_team_mismatch"] = f.carrier_source.eq("team_mismatch")
+    f["model_input_eligible"] = f.backline_ok & f.carrier_known
+    for reason in ("missing_label", "duplicate_label", "back_five"):
+        f[f"backline_{reason}"] = f.backline_reason.eq(reason)
+
+    out = (f.groupby(["match_id", "def_team"], dropna=False)
+             .agg(n_tracking_frames=("frame_id", "size"),
+                  n_carrier_known_frames=("carrier_known", "sum"),
+                  n_carrier_possession_frames=("carrier_from_possession", "sum"),
+                  n_carrier_fallback_frames=("carrier_from_fallback", "sum"),
+                  n_carrier_missing_frames=("carrier_missing", "sum"),
+                  n_carrier_team_mismatch_frames=("carrier_team_mismatch", "sum"),
+                  n_backline_ok_frames=("backline_ok", "sum"),
+                  n_backline_missing_label_frames=("backline_missing_label", "sum"),
+                  n_backline_duplicate_label_frames=("backline_duplicate_label", "sum"),
+                  n_backline_back_five_frames=("backline_back_five", "sum"),
+                  n_model_input_eligible_frames=("model_input_eligible", "sum"))
+             .reset_index().rename(columns={"def_team": "defending_team_id"}))
+
+    denom = out.n_tracking_frames.where(out.n_tracking_frames > 0)
+    for count, share in (
+        ("n_carrier_known_frames", "carrier_known_share"),
+        ("n_carrier_possession_frames", "carrier_possession_share"),
+        ("n_carrier_fallback_frames", "carrier_fallback_share"),
+        ("n_carrier_missing_frames", "carrier_missing_share"),
+        ("n_backline_ok_frames", "backline_ok_share"),
+        ("n_model_input_eligible_frames", "model_input_eligible_share"),
+    ):
+        out[share] = out[count] / denom
+
+    count_columns = [
+        "n_press_windows", "n_press_window_frames", "n_press_frames",
+        "n_press_without_cover", "n_eligible_windows", "n_ineligible_windows",
+        "n_low_reliability_windows", "n_moderate_reliability_windows",
+        "n_reliable_windows", "n_scored_frames", "n_ineligible_no_coverer",
+        "n_ineligible_no_sync_frames", "n_ineligible_no_stability_frames",
+    ]
+    if not windows.empty:
+        d = windows[["match_id", "window_id", "defending_team_id", "n_frames",
+                     "n_press_frames", "press_without_cover"]].merge(
+                         metrics, on="window_id", validate="one_to_one")
+        for status in ("low", "moderate", "reliable"):
+            d[f"_{status}"] = d.reliability_status.eq(status)
+        d["_no_coverer"] = d.ineligible_reason.str.contains("no coverer", regex=False)
+        d["_no_sync"] = d.ineligible_reason.str.contains(
+            "no scoreable sync frame", regex=False)
+        d["_no_stability"] = d.ineligible_reason.str.contains(
+            "no scoreable stability frame", regex=False)
+        window_qc = (d.groupby(["match_id", "defending_team_id"])
+                       .agg(n_press_windows=("window_id", "size"),
+                            n_press_window_frames=("n_frames", "sum"),
+                            n_press_frames=("n_press_frames", "sum"),
+                            n_press_without_cover=("press_without_cover", "sum"),
+                            n_eligible_windows=("eligible", "sum"),
+                            n_ineligible_windows=("eligible", lambda s: (~s).sum()),
+                            n_low_reliability_windows=("_low", "sum"),
+                            n_moderate_reliability_windows=("_moderate", "sum"),
+                            n_reliable_windows=("_reliable", "sum"),
+                            n_scored_frames=("n_scored_frames", "sum"),
+                            n_ineligible_no_coverer=("_no_coverer", "sum"),
+                            n_ineligible_no_sync_frames=("_no_sync", "sum"),
+                            n_ineligible_no_stability_frames=("_no_stability", "sum"))
+                       .reset_index())
+        out = out.merge(window_qc, on=["match_id", "defending_team_id"], how="left",
+                        validate="one_to_one")
+    for column in count_columns:
+        if column not in out:
+            out[column] = 0
+        out[column] = out[column].fillna(0).astype(int)
+
+    out["eligible_window_share"] = (
+        out.n_eligible_windows / out.n_press_windows.where(out.n_press_windows > 0))
+    out["rejected_window_share"] = (
+        out.n_ineligible_windows / out.n_press_windows.where(out.n_press_windows > 0))
+    out["reliable_window_share"] = (
+        out.n_reliable_windows / out.n_press_windows.where(out.n_press_windows > 0))
+    out["scored_frame_share"] = (
+        out.n_scored_frames / out.n_press_window_frames.where(out.n_press_window_frames > 0))
+    out["scored_seconds"] = out.n_scored_frames / cfg.fps
+    out["fps"] = cfg.fps
+    out["low_reliability_max_scored_frames"] = (
+        cfg.quality_control.low_reliability_max_scored_frames)
+    out["reliable_min_scored_frames"] = (
+        cfg.quality_control.reliable_min_scored_frames)
+    return out
 
 
 def shared_frame_rates(frames: pd.DataFrame, sync: pd.DataFrame) -> pd.DataFrame:
@@ -185,7 +313,10 @@ def run_match(match_id, cfg, root=None) -> dict:
     pm = preprocess_match(match_id, cfg, root)
     pf, windows = detect_presses(pm, cfg)
     if windows.empty:
-        return {t: pd.DataFrame() for t in TABLES}
+        tables = {t: pd.DataFrame() for t in TABLES}
+        tables["quality_control"] = quality_control_table(
+            pm, windows, pd.DataFrame(), cfg)
+        return tables
     roles, role_frames = assign_roles(pm, pf, windows, cfg)
     members, sync = window_sync(pm, roles, cfg, role_frames)
     stab_frames, exposures, _ = window_stability(pm, roles, cfg, role_frames)
@@ -203,6 +334,7 @@ def run_match(match_id, cfg, root=None) -> dict:
             pd.MultiIndex.from_frame(exposures[["window_id", "frame_id"]])).to_numpy()
 
     metrics = apply_eligibility(shared_frame_rates(frames, sync))
+    metrics = add_reliability(metrics, roles, cfg)
     return {
         "press_windows": roles[WINDOW_COLS],
         "window_metrics": metrics,
@@ -210,6 +342,7 @@ def run_match(match_id, cfg, root=None) -> dict:
         "member_frames": members,
         "exposures": exposures,
         "team_match_summary": team_match_summary(roles, metrics),
+        "quality_control": quality_control_table(pm, roles, metrics, cfg),
     }
 
 
@@ -223,7 +356,11 @@ def write_match(tables: dict, match_id, output_dir) -> None:
         df.assign(match_id=str(match_id)).to_parquet(d / f"{match_id}.parquet", index=False)
 
 
-def read_table(name: str, output_dir) -> pd.DataFrame:
-    """Concatenate one output table across all written matches."""
+def read_table(name: str, output_dir, *, config_path=None,
+               validate: bool = True) -> pd.DataFrame:
+    """Concatenate a cached table after verifying its build fingerprint."""
+    if validate:
+        from .cache import validate_cache
+        validate_cache(output_dir, config_path=config_path)
     files = sorted((Path(output_dir) / name).glob("*.parquet"))
     return pd.concat([pd.read_parquet(f) for f in files], ignore_index=True) if files else pd.DataFrame()

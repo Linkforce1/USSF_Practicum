@@ -48,7 +48,9 @@ def main():
         print(f"  {m}: {r}")
 
     cfg = load_config(a.config)
-    s = read_table("team_match_summary", cfg.output_dir)
+    # This legacy builder does not create a split manifest. The read is only
+    # for its immediate post-build console summary; analysis reads are strict.
+    s = read_table("team_match_summary", cfg.output_dir, validate=False)
     if len(s):
         n_windows = s.n_windows.sum()
         n_cover = n_windows - s.n_press_without_cover.sum()

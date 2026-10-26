@@ -16,9 +16,11 @@ import pandas as pd
 
 from .coordination_eligibility import spatial_reference_windows
 from .metrics import all_pairs
+from .phases import defending_intervals, phase_intervals
 from .windows import persistent_core_pair_mask, window_frames
 
 TENSION_TOLERANCE = 1.0    # tau: stability tolerance, in std-normalized units
+PRIMARY_BLOCK_PHASES = ("low_block", "medium_block", "high_block")
 
 # Compatibility alias; the policy itself lives in coordination_eligibility.
 eligible_windows = spatial_reference_windows
@@ -47,6 +49,61 @@ def mark_eligible(pairs: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFrame:
     out = pairs.merge(eligible_pairs, on=identity, how="left")
     out["eligible"] = out.eligible.eq(True)
     return out
+
+
+def label_block_phase(pairs: pd.DataFrame, match_dir) -> pd.DataFrame:
+    """Attach the primary defensive phase applying to each pair-frame."""
+    out = pairs.copy()
+    out["phase"] = pd.Series(pd.NA, index=out.index, dtype="object")
+    phases = phase_intervals(match_dir)
+    for (period, def_team), index in out.groupby(
+            ["period_id", "def_team"], sort=False).groups.items():
+        sub = phases[phases.period.eq(period)] if "period" in phases else phases
+        sub = defending_intervals(sub, def_team)
+        if sub.empty:
+            continue
+        intervals = pd.IntervalIndex.from_arrays(
+            sub.fs.to_numpy(), sub.fe.to_numpy(), closed="both")
+        locations = intervals.get_indexer(out.loc[index, "frame_id"].to_numpy())
+        hit = locations >= 0
+        if hit.any():
+            out.loc[np.asarray(index)[hit], "phase"] = sub.phase.to_numpy()[locations[hit]]
+    return out
+
+
+def frozen_tension(pairs_elig: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
+    """Score pair-frames using team references with league-level fallbacks."""
+    required = {"reference_level", "phase", "pair", "L", "sigma"}
+    missing = required - set(reference.columns)
+    if missing:
+        raise ValueError(f"frozen stability reference is missing: {sorted(missing)}")
+    if "phase" not in pairs_elig:
+        raise ValueError("pair frames must be labelled with phase before frozen scoring")
+
+    team = reference[reference.reference_level.eq("team")].copy()
+    league = reference[reference.reference_level.eq("league")].copy()
+    if league.empty:
+        raise ValueError("frozen stability reference has no league fallback rows")
+    if team.duplicated(["def_team", "phase", "pair"]).any():
+        raise ValueError("duplicate team rows in frozen stability reference")
+    if league.duplicated(["phase", "pair"]).any():
+        raise ValueError("duplicate league rows in frozen stability reference")
+
+    team_cols = ["def_team", "phase", "pair", "L", "sigma"]
+    league_cols = ["phase", "pair", "L", "sigma"]
+    out = pairs_elig.merge(
+        team[team_cols].rename(columns={"L": "L_team", "sigma": "sigma_team"}),
+        on=["def_team", "phase", "pair"], how="left", validate="many_to_one")
+    out = out.merge(
+        league[league_cols].rename(columns={"L": "L_league", "sigma": "sigma_league"}),
+        on=["phase", "pair"], how="left", validate="many_to_one")
+    out["L"] = out.L_team.fillna(out.L_league)
+    out["sigma"] = out.sigma_team.fillna(out.sigma_league)
+    out["reference_level"] = np.where(out.L_team.notna(), "team", "league")
+    out["T"] = (out.d - out.L) / out.sigma
+    out["reference_valid"] = (out.L.notna() & out.sigma.notna()
+                              & np.isfinite(out.sigma) & out.sigma.gt(0))
+    return out.drop(columns=["L_team", "sigma_team", "L_league", "sigma_league"])
 
 
 def resting_length(pairs_elig: pd.DataFrame,
@@ -126,5 +183,8 @@ def build_match_tension(match_dir, line: pd.DataFrame, windows: pd.DataFrame,
     detection aren't repeated for a match already processed by Phase 3/4.
     """
     pairs = mark_eligible(pair_distances(line), windows)
+    if resting is not None and "reference_level" in resting:
+        pairs = label_block_phase(pairs, match_dir)
+        return stability_flags(frozen_tension(pairs, resting), tau=tau)
     reference = resting if resting is not None else resting_length(pairs, group=group)
     return stability_flags(tension(pairs, reference, group=group), tau=tau)

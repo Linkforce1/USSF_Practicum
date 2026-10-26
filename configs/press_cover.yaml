@@ -3,13 +3,17 @@
 # ($DCI_DATA_ROOT or <repo>/sporting-refresh).
 
 output_dir: "data/press_cover"      # gitignored
-fps: 10
+fps: 10                            # authoritative tracking frame rate for press preprocessing and scoring
 pitch_length_m: 105
 pitch_width_m: 68
 
 preprocess:
-  smoothing_window_frames: 5        # Savitzky-Golay window reused from dci.kinematics
+  smoothing_window_frames: 5        # authoritative Savitzky-Golay velocity window; must be odd and >= 3
   carrier_fallback_max_dist_m: 2.0  # nearest attacker to the ball, used when no possession event covers a frame
+
+quality_control:
+  low_reliability_max_scored_frames: 4  # <0.5 seconds at 10 FPS
+  reliable_min_scored_frames: 10        # at least 1.0 scored second; 5-9 is moderate
 
 backline:
   size: 4
