@@ -13,6 +13,7 @@ channels:
 dependencies:
   - python=3.11
   - pandas
+  - pyarrow              # parquet engine for pandas read_parquet/to_parquet
   - numpy
   - scipy
   - matplotlib
@@ -28,6 +29,7 @@ dependencies:
   - arviz                # diagnostics/plots for pymc models
   - python-dotenv        # load API credentials from a local .env file
   - requests
+  - tqdm                 # progress bars for split-aware batch builds
   - black                 # formatter (optional, drop if you don't want it)
   - pytest                # test runner for tests/ -- documented, so installed
   - pip

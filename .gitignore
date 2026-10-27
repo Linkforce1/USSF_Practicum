@@ -2,17 +2,20 @@
 .env
 .env.example
 
-# Project-management docs (kept local only, not pushed)
+# Project-management docs 
 *.pdf
 *.docx
 SETUP.md
 
-# Generated audit artifacts. The possession animations embed raw tracking frames,
-# so they must never be pushed -- same data-use rule as sporting/ below.
+# Generated audit artifacts (positional replays over raw tracking). Kept local
+# by default -- this repo is private to the team and sponsors, so specific
+# derived animations (e.g. coordination-metric audits) may be force-added and
+# pushed deliberately; the raw SkillCorner files below never are.
 docs/figures/*.html
 
-# Local scratch
+# Local scratch and personal analysis notebooks/scripts (never pushed)
 tmp/
+local/
 
 # Python
 __pycache__/
@@ -30,9 +33,19 @@ venv/
 # SkillCorner dataset -- per practicum rules, never push this to a repo
 # (tracking + dynamic-event CSVs; more subfolders/files expected here)
 sporting/
+sporting_old/
+sporting-refresh/
 
 docs/column_inventory.csv
 docs/data_dictionary.md
 docs/DCI_Execution_Plan.pdf
 
-tests/
+tests/*
+!tests/test_press_cover_stability.py
+!tests/test_press_cover_pipeline.py
+
+# Derived window tables (built from tracking) -- never push
+data/
+
+*.gif
+*.html

@@ -1,12 +1,6 @@
-"""
-    laptop      (default)            <repo>/sporting
-    Databricks  DCI_DATA_ROOT=...    /Volumes/workspace/default/sporting
+"""Resolve the local or configured SkillCorner data directory."""
 
-Set the environment variable once at the top of a notebook session:
-
-    import os; os.environ['DCI_DATA_ROOT'] = '/Volumes/workspace/default/sporting'
-"""
-import os 
+import os
 from pathlib import Path
 
 ENV_VAR = "DCI_DATA_ROOT"
@@ -14,9 +8,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def data_root() -> Path:
-    """The dataset root: $DCI_DATA_ROOT if set, else <repo>/sporting."""
+    """The dataset root: $DCI_DATA_ROOT if set, else <repo>/sporting-refresh."""
     v = os.environ.get(ENV_VAR)
-    return Path(v).expanduser() if v else REPO_ROOT / "sporting"
+    return Path(v).expanduser() if v else REPO_ROOT / "sporting-refresh"
 
 
 def match_dirs(root=None) -> list:
