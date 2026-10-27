@@ -1,19 +1,34 @@
-"""Calculate gap-aware player velocity and its quality flags.
-The outputs feed Phase 3 eligibility and later movement metrics."""
+"""Phase 2 -- frame-level kinematics.
+
+Turns positions into velocity.
+
+Synchronization Rate compares how two defenders are MOVING, so the direction of
+these vectors is the signal. Two things will silently corrupt them:
+
+  1. `frame_id` is not contiguous. Velocity must therefore be
+     computed within contiguous runs and left undefined at their edges.
+
+  2. Velocity is computed on the RAW `x`, `y`. Rotate the finished velocity VECTOR instead, with
+     rotate_velocity(), and only where a consumer needs the defending team's
+     frame of reference.
+
+A player who leaves the pitch has null coordinates and is dropped by
+load_tracking, so their own series gains a gap too -- runs are per player, not
+per match.
+"""
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 from scipy.signal import savgol_filter
 
-FPS = 10                     
+FPS = 10                     # confirmed: timestamp step 0.1 s
 DT = 1.0 / FPS
 SMOOTH_WINDOW = 5
 POLYORDER = 2
 
 MAX_PLAUSIBLE_SPEED = 12.0
 GLITCH_MIN_PLAYERS = 3        # simultaneous raw jumpers that make a whole-frame glitch
-                         
 RUN_KEYS = ("match_id", "player_id", "period_id")
 
 
@@ -28,12 +43,19 @@ def frame_runs(tr: pd.DataFrame) -> pd.DataFrame:
     d["run_frames"] = d.groupby("run_id").frame_id.transform('size')
 
     return d
-    
+
 
 def player_velocity(tr: pd.DataFrame, fps: int = FPS,
                     smooth_window: int = SMOOTH_WINDOW,
                     polyorder: int = POLYORDER) -> pd.DataFrame:
-    """Calculate centered Savitzky-Golay velocity within contiguous runs."""
+    """Per-frame velocity for every player, computed inside contiguous runs.
+
+    Savitzky-Golay with deriv=1: it smooths and differentiates in one symmetric
+    pass, so the velocity is not shifted in time.
+
+    Runs shorter than the window get NaN, never 0 -- a zero reads downstream as a
+    stationary player, which is a different claim from "we don't know".
+    """
     if fps <= 0:
         raise ValueError("fps must be positive")
     if smooth_window < 3 or smooth_window % 2 == 0:
@@ -114,7 +136,7 @@ def rotate_velocity(vel: pd.DataFrame, rot: pd.DataFrame) -> pd.DataFrame:
     out["vxn"] = out.vx * out.attack_sign
     out["vyn"] = out.vy * out.attack_sign
     return out
-    
+
 
 def frame_flags(tr: pd.DataFrame) -> pd.DataFrame:
     """Summarize tracking, possession, and velocity availability by frame."""
