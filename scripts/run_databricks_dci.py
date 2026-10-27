@@ -20,7 +20,29 @@ import pyarrow
 import scipy
 
 
-ROOT = Path(__file__).resolve().parents[1]
+def repository_root() -> Path:
+    """Find the checkout when Databricks executes a script without ``__file__``."""
+    starts = []
+    script_file = globals().get("__file__")
+    if script_file:
+        starts.append(Path(script_file).resolve().parent)
+    starts.append(Path.cwd().resolve())
+    starts.extend(Path(entry).resolve() for entry in sys.path if entry)
+
+    seen = set()
+    for start in starts:
+        for candidate in (start, *start.parents):
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            if ((candidate / "scripts" / "run_databricks_dci.py").is_file()
+                    and (candidate / "src" / "dci").is_dir()):
+                return candidate
+    raise RuntimeError(
+        "could not locate the repository root from the script, working directory, or sys.path")
+
+
+ROOT = repository_root()
 DEFAULT_VOLUME_ROOT = Path("/Volumes/workspace/default/ussf_dci_project")
 SMOKE_MATCHES = ("1728546", "2008095")  # held-out WSL, held-out NWSL
 REQUIRED_CALIBRATION_FILES = (
