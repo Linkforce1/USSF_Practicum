@@ -127,6 +127,27 @@ parquet outputs. This versioned run record includes the exact match set, method,
 10 FPS assumption, frozen-reference identities, full code/dependency fingerprint,
 output row counts and hashes, and either a complete or failed status.
 
+### Databricks execution
+
+The uploaded project data lives outside Git in a Unity Catalog Volume. Run the
+cloud preflight and two-match WSL/NWSL smoke test before the all-match build:
+
+```bash
+python scripts/run_databricks_dci.py --preflight-only
+python scripts/run_databricks_dci.py --mode smoke --workers 8
+```
+
+After the smoke outputs agree with local results, launch the final build with
+`--mode all`. In this runner, "all" means every held-out analysis match from
+the frozen calibration manifest; calibration matches remain separate from both
+scenario outputs. Held-out matches missing a required source table are excluded
+before compute and listed in the run inventory rather than failing the job late.
+The runner sets `DCI_DATA_ROOT` to the Volume input, uses the
+frozen Volume calibration files, isolates every run beneath `runs/<run-id>`,
+and records a top-level status manifest. The press and block builders both
+parallelize independent matches with `--workers`; block output order is sorted
+before writing so worker completion order cannot change the persisted result.
+
 ### Implementation status
 
 - The rolling-window coordination pipeline and `dci.metrics.all_pairs` are

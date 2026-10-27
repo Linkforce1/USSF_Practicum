@@ -11,9 +11,11 @@ import hashlib
 import json
 import random
 import sys
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
+from tqdm.auto import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dci.block_manifest import (BLOCK_FPS, BLOCK_MANIFEST_SCHEMA_VERSION,  # noqa: E402
@@ -30,6 +32,14 @@ from dci.tension import build_match_tension, window_stability_rate        # noqa
 from dci.windows import build_match_windows                                # noqa: E402
 
 DEFAULT_REFERENCE_DIR = Path(__file__).resolve().parents[1] / "data" / "block_stability_calibration"
+
+
+class BlockMatchError(RuntimeError):
+    """Identify the match that failed inside a parallel block build."""
+
+    def __init__(self, match_id: str, cause: Exception):
+        self.match_id = str(match_id)
+        super().__init__(f"block build failed for match {match_id}: {cause}")
 
 
 def build_one_outputs(match_dir: Path, stability_reference: pd.DataFrame | None = None
@@ -67,6 +77,37 @@ def build_one_outputs(match_dir: Path, stability_reference: pd.DataFrame | None 
 def build_one(match_dir: Path, stability_reference: pd.DataFrame | None = None) -> pd.DataFrame:
     """Compatibility wrapper returning only the window-level table."""
     return build_one_outputs(match_dir, stability_reference)[0]
+
+
+def _score_one(job) -> tuple[str, pd.DataFrame, pd.DataFrame]:
+    """Process-pool entry point for one independent match."""
+    match_dir_text, stability_reference = job
+    match_dir = Path(match_dir_text)
+    rates, team_rates = build_one_outputs(match_dir, stability_reference)
+    return match_dir.name, rates, team_rates
+
+
+def score_matches(jobs: list[tuple[Path, pd.DataFrame | None]], workers: int):
+    """Yield completed match outputs, optionally across several local processes."""
+    if workers == 1:
+        for match_dir, reference in jobs:
+            try:
+                yield _score_one((str(match_dir), reference))
+            except Exception as exc:
+                raise BlockMatchError(match_dir.name, exc) from exc
+        return
+
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        futures = {
+            executor.submit(_score_one, (str(match_dir), reference)): match_dir.name
+            for match_dir, reference in jobs
+        }
+        for future in as_completed(futures):
+            match_id = futures[future]
+            try:
+                yield future.result()
+            except Exception as exc:
+                raise BlockMatchError(match_id, exc) from exc
 
 
 def load_frozen_references(reference_dir: Path) -> tuple[dict, dict[str, pd.DataFrame], dict[str, str]]:
@@ -107,7 +148,11 @@ def main():
                     help="score calibration matches too (exclude them from outcome validation)")
     ap.add_argument("--self-calibrate", action="store_true",
                     help="legacy diagnostic mode: learn spacing from each scored match")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="matches to process concurrently (default: 1)")
     args = ap.parse_args()
+    if args.workers < 1:
+        ap.error("--workers must be at least 1")
 
     manifest = references = match_league = None
     calibration_ids: set[str] = set()
@@ -160,6 +205,7 @@ def main():
         },
         "method": {
             "fps": BLOCK_FPS,
+            "workers": args.workers,
             "window_dci": "geometric_mean",
             "team_match_dci": "geometric_mean",
             "team_match_aggregation": "unique_frame_pair",
@@ -188,43 +234,60 @@ def main():
     output_match_ids, empty_match_ids = [], []
     current_match_id = None
     try:
-        for i, match_dir in enumerate(ms, 1):
-            current_match_id = match_dir.name
-            print(f"[{i}/{len(ms)}] {match_dir.name}", file=sys.stderr)
+        jobs = []
+        league_by_match = {}
+        for match_dir in ms:
             league = match_league.get(match_dir.name) if match_league is not None else None
             if references is not None and league is None:
                 raise ValueError(f"match {match_dir.name} is absent from calibration manifest")
             reference = references[league] if references is not None else None
-            table, team_table = build_one_outputs(match_dir, stability_reference=reference)
-            if not table.empty:
-                table["league"] = league
-                table["stability_reference_mode"] = (
-                    "frozen" if reference is not None else "same_match_diagnostic")
-                table["stability_reference_sha256"] = (
-                    manifest["leagues"][league]["reference_sha256"]
-                    if reference is not None else None)
-                table["stability_reference_version"] = (
-                    manifest["reference_version"] if reference is not None else None)
-                table["calibration_match"] = match_dir.name in calibration_ids
-                tables.append(table)
-                team_table["league"] = league
-                team_table["stability_reference_mode"] = (
-                    "frozen" if reference is not None else "same_match_diagnostic")
-                team_table["stability_reference_sha256"] = (
-                    manifest["leagues"][league]["reference_sha256"]
-                    if reference is not None else None)
-                team_table["stability_reference_version"] = (
-                    manifest["reference_version"] if reference is not None else None)
-                team_table["calibration_match"] = match_dir.name in calibration_ids
-                team_tables.append(team_table)
-                output_match_ids.append(match_dir.name)
-            else:
-                empty_match_ids.append(match_dir.name)
+            jobs.append((match_dir, reference))
+            league_by_match[match_dir.name] = league
+
+        completed = score_matches(jobs, args.workers)
+        with tqdm(total=len(jobs), desc="block DCI", unit="match", dynamic_ncols=True) as progress:
+            for match_id, table, team_table in completed:
+                current_match_id = match_id
+                league = league_by_match[match_id]
+                match_dir = data_root() / match_id
+                progress.set_postfix(last=match_id, refresh=False)
+                progress.update()
+                if not table.empty:
+                    frozen = references is not None
+                    table["league"] = league
+                    table["stability_reference_mode"] = (
+                        "frozen" if frozen else "same_match_diagnostic")
+                    table["stability_reference_sha256"] = (
+                        manifest["leagues"][league]["reference_sha256"] if frozen else None)
+                    table["stability_reference_version"] = (
+                        manifest["reference_version"] if frozen else None)
+                    table["calibration_match"] = match_dir.name in calibration_ids
+                    tables.append(table)
+                    team_table["league"] = league
+                    team_table["stability_reference_mode"] = (
+                        "frozen" if frozen else "same_match_diagnostic")
+                    team_table["stability_reference_sha256"] = (
+                        manifest["leagues"][league]["reference_sha256"] if frozen else None)
+                    team_table["stability_reference_version"] = (
+                        manifest["reference_version"] if frozen else None)
+                    team_table["calibration_match"] = match_dir.name in calibration_ids
+                    team_tables.append(team_table)
+                    output_match_ids.append(match_dir.name)
+                else:
+                    empty_match_ids.append(match_dir.name)
 
         if not tables:
             raise RuntimeError("none of the selected matches produced eligible windows")
         rates = pd.concat(tables, ignore_index=True)
         team_rates = pd.concat(team_tables, ignore_index=True)
+        rate_sort = [column for column in ("match_id", "def_team", "period_id",
+                                            "first_frame", "last_frame")
+                     if column in rates]
+        team_sort = [column for column in ("match_id", "def_team") if column in team_rates]
+        rates = rates.sort_values(rate_sort, kind="mergesort").reset_index(drop=True)
+        team_rates = team_rates.sort_values(team_sort, kind="mergesort").reset_index(drop=True)
+        output_match_ids.sort()
+        empty_match_ids.sort()
         out.parent.mkdir(parents=True, exist_ok=True)
         window_tmp = out.with_suffix(out.suffix + ".tmp")
         team_tmp = team_out.with_suffix(team_out.suffix + ".tmp")
@@ -257,6 +320,7 @@ def main():
         )
         write_manifest(run_manifest_path, run_manifest)
     except Exception as exc:
+        failed_match_id = getattr(exc, "match_id", current_match_id)
         run_manifest.update(
             status="failed",
             completed_at_utc=utc_now(),
@@ -267,7 +331,7 @@ def main():
                     set(output_match_ids) & calibration_ids),
                 "empty_match_count": len(empty_match_ids),
                 "empty_match_ids": empty_match_ids,
-                "failed_match_id": current_match_id,
+                "failed_match_id": failed_match_id,
             },
             error=repr(exc),
         )

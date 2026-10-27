@@ -4,6 +4,7 @@ Examples:
     python scripts/build_press_cover_split.py --split development --workers 6
     python scripts/build_press_cover_split.py --split validation --workers 6
     python scripts/build_press_cover_split.py --split all --workers 6
+    python scripts/build_press_cover_split.py --matches 1728546 2008095 --workers 2
 
 Development contains 10 matches selected from the sorted match list by one
 ``random.Random(seed)`` stream.  Validation contains the next 30 selections
@@ -73,6 +74,21 @@ def split_directory(output_root: Path, split: str, seed: int) -> Path:
     if split == "all":
         return output_root / "all_matches"
     return output_root / f"{split}_seed{seed}"
+
+
+def select_explicit(match_ids: list[str]) -> tuple[list[str], dict]:
+    """Validate a caller-supplied match list while preserving its order."""
+    available = set(map(str, list_matches()))
+    selected = list(dict.fromkeys(map(str, match_ids)))
+    missing = [match_id for match_id in selected if match_id not in available]
+    if missing:
+        raise ValueError(f"requested press-cover matches are unavailable: {missing}")
+    return selected, {
+        "available_match_count": len(available),
+        "selection_method": "explicit match ids",
+        "development_match_ids": [],
+        "validation_match_ids": [],
+    }
 
 
 def prune_unselected_files(output_dir: Path, selected: set[str]) -> None:
@@ -157,12 +173,13 @@ def rate(numerator: int, denominator: int) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument(
+    selection_group = parser.add_mutually_exclusive_group(required=True)
+    selection_group.add_argument(
         "--split",
-        required=True,
         choices=("development", "validation", "all"),
         help="match set to build",
     )
+    selection_group.add_argument("--matches", nargs="+", help="explicit match ids")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--config", default=None)
@@ -178,18 +195,21 @@ def main() -> None:
     output_root = Path(args.output_root).expanduser()
     if not output_root.is_absolute():
         output_root = ROOT / output_root
-    output_dir = split_directory(output_root, args.split, args.seed)
+    selection_name = args.split or "explicit"
+    output_dir = (split_directory(output_root, args.split, args.seed)
+                  if args.split else output_root / "explicit_matches")
 
     config_path = Path(args.config).expanduser() if args.config else DEFAULT_CONFIG
     config_path = config_path.resolve()
-    selected, selection = select_matches(args.split, args.seed)
+    selected, selection = (select_matches(args.split, args.seed) if args.split
+                           else select_explicit(args.matches))
 
     fingerprint = cache_fingerprint(config_path)
     manifest = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "status": "building",
-        "split": args.split,
-        "seed": args.seed if args.split != "all" else None,
+        "split": selection_name,
+        "seed": args.seed if args.split in ("development", "validation") else None,
         "match_count": len(selected),
         "match_ids": selected,
         "config_path": str(config_path),
@@ -207,7 +227,7 @@ def main() -> None:
         futures = {executor.submit(build_one, job): job[0] for job in jobs}
         with tqdm(
             total=len(jobs),
-            desc=f"build {args.split}",
+            desc=f"build {selection_name}",
             unit="match",
             dynamic_ncols=True,
         ) as progress:
@@ -261,7 +281,7 @@ def main() -> None:
     stab_pooled = rate(n_stable, n_scored)
 
     print(
-        f"{len(complete)}/{len(selected)} {args.split} matches built, "
+        f"{len(complete)}/{len(selected)} {selection_name} matches built, "
         f"{n_windows:,} press windows, {n_eligible:,} eligible windows"
     )
     print(
