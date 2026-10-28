@@ -187,8 +187,9 @@ def assign_roles(pm: PressMatch, pf: pd.DataFrame, windows: pd.DataFrame, cfg,
                     if px[p] < px[cover_ref] and rc.cover_min_dist_m <= d <= rc.cover_max_dist_m:
                         cb = True
                         refs[(p, "cover_behind")][cover_ref] += 1
-                for name, hit in zip(COVER_PRIORITY, (rt, lb, cb)):
-                    hits[p][name] += hit
+                if active_pressers:
+                    for name, hit in zip(COVER_PRIORITY, (rt, lb, cb)):
+                        hits[p][name] += hit
                 frame_rows.append(row | {
                     "runner_tracker": rt, "lane_blocker": lb, "cover_behind": cb,
                     "runner_ref": runner_ref, "lane_ref": lane_ref, "cover_ref": cover_ref})
