@@ -3,10 +3,17 @@
     python3 scripts/animate_press_cover.py --window 2012163_0023
     python3 scripts/animate_press_cover.py --window 2035161_0119 --speed 0.5 --pad 15
 
+    python3 scripts/animate_press_cover.py --window 2031867_0002 \
+        --block-run local/databricks_runs/all-20261028T201413Z --out local/scenario_overlap
+
 Re-runs the press-cover pipeline for the window's match, so every on-screen
 sync / stability tick is the pipeline's own frame score.  Writes a GIF and a
 key-frame PNG (default local/press_cover_anim/, gitignored).  Both are drawn
 from tracking data: keep them internal.
+
+With --block-run (a completed run directory holding block/coordination_rates.parquet),
+the animation also shows which frames sit in an eligible block window for the
+defending team, that window's phase, and SkillCorner's phase label per frame.
 """
 import argparse
 import sys
@@ -23,6 +30,7 @@ from matplotlib.lines import Line2D
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from dci.paths import data_root                                          # noqa: E402
+from dci.phases import phase_at, phase_intervals                         # noqa: E402
 from dci.viz import draw_pitch                                           # noqa: E402
 from dci.press_cover.config import load_config                           # noqa: E402
 from dci.press_cover.detection import detect_presses                     # noqa: E402
@@ -42,6 +50,7 @@ ROLE_STYLE = {   # colour, legend label
 }
 ATT, ATT_EDGE, DEF, DEF_EDGE, BALL, ZONE = "#C9CFCA", "#7E8880", "#8FB8AA", "#3F6F60", "#93362B", "#E8A33D"
 GOOD, BAD, MIXED, IDLE = "#3C8D5A", "#D1342F", "#E8A33D", "#D5D9D6"
+BLOCK_STYLE = {"low_block": "#1F5FA8", "medium_block": "#4A90D9", "high_block": "#9EC5F0"}
 
 
 def score_window(match_id, window_id, cfg):
@@ -89,7 +98,23 @@ def match_clock(match_id, frame_ids):
     return out
 
 
-def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
+def block_context(block_run, match_id, w, frames):
+    """Per frame: phase of the eligible block window covering it (or None) and SkillCorner's label."""
+    b = pd.read_parquet(Path(block_run) / "block" / "coordination_rates.parquet",
+                        columns=["match_id", "period_id", "def_team", "first_frame", "last_frame", "phase"])
+    b = b[(b.match_id.astype(str) == str(match_id)) & (b.period_id == w.period_id)
+          & (b.def_team.astype(int) == int(w.defending_team_id))]
+    block_phase = {}
+    for f in frames:
+        hit = b[(b.first_frame <= f) & (b.last_frame >= f)]
+        block_phase[f] = hit.phase.mode().iloc[0] if len(hit) else None
+    ph = phase_intervals(data_root() / str(match_id))
+    ph = ph[ph.period == w.period_id]
+    sc_phase = {f: phase_at(ph, f, w.defending_team_id)[2] for f in frames}
+    return block_phase, sc_phase
+
+
+def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5, block_run=None):
     match_id = window_id.split("_")[0]
     pm, w, role_frames, members, fm, metrics = score_window(match_id, window_id, cfg)
     A = pm.arrays
@@ -100,6 +125,8 @@ def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
              if f in A.frame_index and seg.get(f) == seg[w.start_frame]]
     clock = match_clock(match_id, shown)
     win_frames = list(range(w.start_frame, w.end_frame + 1))
+    block_phase, sc_phase = (block_context(block_run, match_id, w, shown) if block_run
+                             else (None, None))
 
     active = (role_frames[role_frames.is_presser].groupby("frame_id").player_id
               .agg(set).to_dict())
@@ -120,7 +147,7 @@ def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
 
     fig = plt.figure(figsize=(14, 8))
     ax = fig.add_axes([0.01, 0.15, 0.66, 0.74])
-    tl = fig.add_axes([0.07, 0.085, 0.57, 0.035])
+    tl = fig.add_axes([0.07, 0.07, 0.57, 0.07] if block_phase else [0.07, 0.085, 0.57, 0.035])
     px = 0.70   # right-hand panel
 
     dyn = []
@@ -185,8 +212,11 @@ def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
             t.remove()
         dyn.clear()
         dyn.append(fig.text(0.02, 0.965, f"{def_name} defending vs {att_name}", fontsize=16, fontweight="bold", va="top"))
-        dyn.append(fig.text(0.02, 0.925, f"{comp}  ·  {clock.get(f, '')}  ·  playback {speed:g}× speed",
-                 fontsize=10, color="#555", va="top"))
+        sub = f"{comp}  ·  {clock.get(f, '')}  ·  playback {speed:g}× speed"
+        if block_phase:
+            sub += (f"  ·  block window: {block_phase[f] or 'none'}"
+                    f"  ·  SkillCorner phase: {sc_phase[f] or 'none'}")
+        dyn.append(fig.text(0.02, 0.925, sub, fontsize=10, color="#555", va="top"))
         if inside:
             st = status(f)
             k = win_frames.index(f) + 1
@@ -220,9 +250,17 @@ def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
             col = IDLE if st is None else GOOD if all(st) else BAD if not any(st) else MIXED
             tl.add_patch(plt.Rectangle((k, 0), .9, 1, fc=col if g <= f else IDLE,
                                        alpha=1 if g <= f else .55, ec="none"))
+        y_low = -0.3
+        if block_phase:
+            # Second row: is this window frame also in an eligible block window, and which phase.
+            for k, g in enumerate(win_frames):
+                col = BLOCK_STYLE.get(block_phase.get(g), IDLE)
+                tl.add_patch(plt.Rectangle((k, -1.4), .9, 1, fc=col, ec="none"))
+            tl.text(-0.5, -0.9, "block\nwindow", ha="right", va="center", fontsize=8.5, color="#555")
+            y_low = -1.7
         if inside:
-            tl.plot([win_frames.index(f) + .45] * 2, [-0.25, 1.25], color="black", lw=2)
-        tl.set_xlim(-0.2, len(win_frames)); tl.set_ylim(-0.3, 1.3); tl.axis("off")
+            tl.plot([win_frames.index(f) + .45] * 2, [y_low + 0.05, 1.25], color="black", lw=2)
+        tl.set_xlim(-0.2, len(win_frames)); tl.set_ylim(y_low, 1.3); tl.axis("off")
         tl.text(-0.5, 0.5, "press\nwindow", ha="right", va="center", fontsize=8.5, color="#555")
         return []
 
@@ -239,9 +277,13 @@ def render(window_id, cfg, out_dir, pad=15, speed=0.5, hold=1.5):
     ]
     tl_keys = [Line2D([], [], marker="s", ls="", ms=9, mfc=c, mec="none", label=l) for c, l in
                ((GOOD, "in sync + stable"), (MIXED, "one of the two"), (BAD, "neither"), (IDLE, "not scored"))]
+    if block_phase:
+        tl_keys += [Line2D([], [], marker="s", ls="", ms=9, mfc=c, mec="none", label=f"block: {p.split('_')[0]}")
+                    for p, c in BLOCK_STYLE.items()]
     fig.legend(handles=handles, loc="upper left", ncol=2, fontsize=9.5, frameon=False,
                bbox_to_anchor=(px - 0.01, 0.55), columnspacing=1.2, labelspacing=0.9)
-    fig.legend(handles=tl_keys, loc="lower center", ncol=4, fontsize=9, frameon=False, bbox_to_anchor=(0.355, 0.015))
+    fig.legend(handles=tl_keys, loc="lower center", ncol=len(tl_keys), fontsize=9, frameon=False,
+               bbox_to_anchor=(0.355, 0.005 if block_phase else 0.015), columnspacing=1.0, handletextpad=0.3)
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -264,10 +306,13 @@ def main():
     ap.add_argument("--pad", type=int, default=15, help="frames shown either side of the window")
     ap.add_argument("--speed", type=float, default=0.5, help="playback speed (1 = real time)")
     ap.add_argument("--out", default=str(ROOT / "local" / "press_cover_anim"))
+    ap.add_argument("--block-run", default=None,
+                    help="run directory with block/coordination_rates.parquet; overlays block windows")
     args = ap.parse_args()
     cfg = load_config()
     for wid in args.window:
-        gif, png, m = render(wid, cfg, args.out, pad=args.pad, speed=args.speed)
+        gif, png, m = render(wid, cfg, args.out, pad=args.pad, speed=args.speed,
+                             block_run=args.block_run)
         print(f"{wid}: SR {m.SR_window:.3f}  SR_norm {m.SR_norm:.3f}  StabRate {m.StabRate_window:.3f}  "
               f"DCI {m.DCI_window:.3f}  scored {int(m.n_scored_frames)}\n  {gif}\n  {png}")
 
