@@ -127,6 +127,35 @@ parquet outputs. This versioned run record includes the exact match set, method,
 10 FPS assumption, frozen-reference identities, full code/dependency fingerprint,
 output row counts and hashes, and either a complete or failed status.
 
+### Phase 9 window-level threat
+
+Build the open-play xT outcome table against the exact eligible block windows:
+
+```bash
+python scripts/build_window_threat.py --run-id <databricks-run-id>
+```
+
+The builder scales each match's player-possession coordinates to the DataBallPy
+106 x 68 m surface, maps successful open-play passes and shots to spatial xT,
+and assigns each opponent action to every DCI window containing its `frame_end`.
+It writes `window_threat.parquet` and `window_threat_manifest.json` beneath the
+run's gitignored `local/databricks_runs/<run-id>/block/` directory. The parquet
+has one row per input DCI window; windows without a qualifying action are
+retained with zero summed xT and explicit coverage flags.
+
+Execute the Phase 9 notebook with:
+
+```bash
+jupyter nbconvert --to notebook --execute --inplace \
+  --ExecutePreprocessor.timeout=600 notebooks/phase9_block_dci_vs_threat.ipynb
+```
+
+The notebook uses match-cluster bootstrap intervals and five verified
+non-overlapping window cohorts. It writes result tables, diagnostic figures,
+an extreme-window action audit, and `phase9_analysis_manifest.json` beneath the
+run's `block/phase9/` directory. The executed notebook contains the current
+results and interpretation.
+
 ### Databricks execution
 
 The uploaded project data lives outside Git in a Unity Catalog Volume. Run the

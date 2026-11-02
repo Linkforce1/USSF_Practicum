@@ -16,6 +16,7 @@ docs/figures/*.html
 # Local scratch and personal analysis notebooks/scripts (never pushed)
 tmp/
 local/
+notebooks/archive/
 
 # Python
 __pycache__/
@@ -43,6 +44,8 @@ docs/DCI_Execution_Plan.pdf
 tests/*
 !tests/test_press_cover_stability.py
 !tests/test_press_cover_pipeline.py
+!tests/test_threat.py
+!tests/test_threat_analysis.py
 
 # Derived window tables (built from tracking) -- never push
 data/
