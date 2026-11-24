@@ -10,7 +10,7 @@ and dynamic-event data.
 .
 ├── environment.yml     # conda env spec (primary — see Setup below)
 ├── requirements.txt    # pip-only fallback
-├── scripts/            # one-off / utility scripts (e.g. API smoke test)
+├── scripts/            # pipeline builders and analysis utilities
 ├── src/                # reusable analysis code (data loading, features, models)
 ├── notebooks/          # exploratory notebooks
 ├── local/              # personal EDA / scratch notebooks (gitignored)
@@ -24,20 +24,8 @@ conda env create -f environment.yml
 conda activate ussf-practicum
 ```
 
-### Environment variables
-
-Create a `.env` file in the project root (not tracked in git) with:
-
-```
-SKILLCORNER_EMAIL=your_gt_email@gatech.edu
-SKILLCORNER_PASSWORD=your_skillcorner_password
-```
-
-Then verify API access:
-
-```bash
-python3 scripts/skillcorner_api_smoketest.py
-```
+The pipeline reads licensed SkillCorner match files from `sporting-refresh/` by
+default. Set `DCI_DATA_ROOT` to use a different local data directory.
 
 ## Tests
 
