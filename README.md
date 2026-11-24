@@ -112,7 +112,7 @@ parquet outputs. This versioned run record includes the exact match set, method,
 10 FPS assumption, frozen-reference identities, full code/dependency fingerprint,
 output row counts and hashes, and either a complete or failed status.
 
-### Phase 9 window-level threat
+### Window-level threat analysis
 
 Build the open-play xT outcome table against the exact eligible block windows:
 
@@ -128,7 +128,7 @@ run's gitignored `local/databricks_runs/<run-id>/block/` directory. The parquet
 has one row per input DCI window; windows without a qualifying action are
 retained with zero summed xT and explicit coverage flags.
 
-Execute the Phase 9 notebook with:
+Execute the outcome-analysis notebook with:
 
 ```bash
 jupyter nbconvert --to notebook --execute --inplace \
@@ -136,10 +136,9 @@ jupyter nbconvert --to notebook --execute --inplace \
 ```
 
 The notebook uses match-cluster bootstrap intervals and five verified
-non-overlapping window cohorts. It writes result tables, diagnostic figures,
-an extreme-window action audit, and `phase9_analysis_manifest.json` beneath the
-run's `block/phase9/` directory. The executed notebook contains the current
-results and interpretation.
+non-overlapping window cohorts. It writes result tables and diagnostic figures
+under its configured result directory. The executed notebook contains the
+current results and interpretation.
 
 ### Databricks execution
 
