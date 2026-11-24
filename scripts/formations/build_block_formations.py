@@ -68,7 +68,7 @@ from dci.threat import add_possession_xt, load_xt_matrix, window_threat_table  #
 from dci.tracking import read_table  # noqa: E402
 from dci.windows import build_match_windows, window_frames  # noqa: E402
 
-RUN_ID = "all-20261028T201413Z"
+RUN_ID = os.environ.get("DCI_RUN_ID", "all-20261028T201413Z")
 BLOCK_DIR = ROOT / "local" / "databricks_runs" / RUN_ID / "block"
 OUT_DIR = BLOCK_DIR / "formations"
 REFERENCE_DIR = ROOT / "data" / "block_stability_calibration"

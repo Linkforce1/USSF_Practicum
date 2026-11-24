@@ -28,6 +28,7 @@ the manifest records the comparison and the run is marked failed if it does not.
 from __future__ import annotations
 
 import argparse
+import os
 import hashlib
 import json
 import subprocess
@@ -51,7 +52,7 @@ from dci.sync import TAU_SPEED, MIN_SPEED, sync_flags, velocity_pairs  # noqa: E
 from dci.tension import build_match_tension, stability_flags  # noqa: E402
 from dci.windows import build_match_windows, persistent_core_pair_mask, rows_by_window  # noqa: E402
 
-RUN_ID = "all-20261028T201413Z"
+RUN_ID = os.environ.get("DCI_RUN_ID", "all-20261028T201413Z")
 RUN_BLOCK_DIR = ROOT / "local" / "databricks_runs" / RUN_ID / "block"
 REFERENCE_DIR = ROOT / "data" / "block_stability_calibration"
 DEFAULT_OUT = RUN_BLOCK_DIR / "sensitivity"

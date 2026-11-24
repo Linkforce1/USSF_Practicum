@@ -8,6 +8,7 @@ pandas
 pyarrow                # parquet engine for pandas read_parquet/to_parquet
 numpy
 scipy
+pyyaml                 # reads configs/press_cover.yaml
 matplotlib
 seaborn
 plotly

@@ -38,6 +38,47 @@ python3 -m pytest tests/ -q
 
 The synthetic tests build their inputs in memory and require no match data.
 
+## Run end to end
+
+Each step depends on the previous one.
+
+1. **Environment and data.** Create the conda environment (see Setup). Put the
+   SkillCorner match folders in `sporting-refresh/`, or set `DCI_DATA_ROOT`.
+2. **Calibration references.** Build the frozen spacing references:
+   `python scripts/build_block_stability_reference.py`
+   This writes `data/block_stability_calibration/`.
+3. **Upload to Databricks.** Copy the data to `<volume>/input/sporting-refresh/`
+   and the calibration folder to `<volume>/calibration/block_stability_calibration/`.
+   The default volume is `/Volumes/workspace/default/ussf_dci_project`
+   (change it with `--volume-root`).
+4. **Build the scenario outputs on Databricks.** Run the preflight and smoke
+   build, then the full build (see Databricks execution below):
+   `python scripts/run_databricks_dci.py --mode all --workers 8`
+   This writes `<volume>/runs/<run-id>/`.
+5. **Copy the run to the local machine.** Download `<volume>/runs/<run-id>/` to
+   `local/databricks_runs/<run-id>/`, keeping its layout (`block/`,
+   `press_cover/`, `databricks_run_manifest.json`). Then select the run:
+   `export DCI_RUN_ID=<run-id>`
+   Every script and notebook below reads `DCI_RUN_ID`. Without it, they use the
+   project's original run, `all-20261028T201413Z`.
+6. **Window threat.** `python scripts/build_window_threat.py`
+7. **Outcome analysis.** Execute
+   `notebooks/analysis/block_dci_vs_threat_analysis.ipynb`. It writes the
+   `block/phase9/` results that steps 8 and 9 read.
+8. **Descriptive notebooks**, in any order: `dci_distributions_analysis`,
+   `temporal_analysis`, `league_analysis` (all in `notebooks/analysis/`) and
+   `notebooks/04_scenario_overlap.ipynb`.
+9. **Sensitivity and formations.** Run each builder, then its notebook:
+   - `python scripts/sensitivity/build_block_sensitivity.py`, then
+     `block_sensitivity_analysis.ipynb`;
+   - `python scripts/sensitivity/build_block_sensitivity_xt.py`, then
+     `block_sensitivity_xt_analysis.ipynb`;
+   - `python scripts/formations/build_block_formations.py`, then
+     `block_formation_analysis.ipynb`.
+
+The pipeline audit notebooks (`01_adjacency`, `02_kinematics`, `03_windows`)
+and `animation.ipynb` need only the match data, not a run.
+
 ## Notebooks
 
 `notebooks/01_adjacency.ipynb` is verified top-to-bottom (Restart Kernel and Run All,

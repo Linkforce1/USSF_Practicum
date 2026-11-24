@@ -45,7 +45,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from dci.threat import actions_in_dci_windows, add_possession_xt, load_xt_matrix  # noqa: E402
 from dci.threat_analysis import correlation_table  # noqa: E402
 
-RUN_ID = "all-20261028T201413Z"
+RUN_ID = os.environ.get("DCI_RUN_ID", "all-20261028T201413Z")
 BLOCK_DIR = ROOT / "local" / "databricks_runs" / RUN_ID / "block"
 SENS_DIR = BLOCK_DIR / "sensitivity"
 OUT_DIR = SENS_DIR / "xt"
