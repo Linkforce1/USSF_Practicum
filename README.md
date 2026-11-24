@@ -41,17 +41,14 @@ python3 scripts/skillcorner_api_smoketest.py
 
 ## Tests
 
-Regression tests pin every defect found in the Phase 1 audits. Run from the repo root:
+Regression tests cover the core metric rules and defects found during the Phase 1
+audits. Run them from the repo root:
 
 ```bash
-python3 -m pytest tests/ -q        # pytest is in environment.yml / requirements.txt
-python3 tests/test_adjacency.py    # same tests, no pytest needed
+python3 -m pytest tests/ -q
 ```
 
-The synthetic tests need no data and pin the metric rules. Integration fixtures
-must come from the current `sporting-refresh/` snapshot; legacy tests referencing
-the earlier `sporting/` match IDs need to be migrated before they can run against
-the refreshed data.
+The synthetic tests build their inputs in memory and require no match data.
 
 ## Notebooks
 
@@ -147,7 +144,7 @@ Execute the Phase 9 notebook with:
 
 ```bash
 jupyter nbconvert --to notebook --execute --inplace \
-  --ExecutePreprocessor.timeout=600 notebooks/phase9_block_dci_vs_threat.ipynb
+  --ExecutePreprocessor.timeout=600 notebooks/analysis/block_dci_vs_threat_analysis.ipynb
 ```
 
 The notebook uses match-cluster bootstrap intervals and five verified

@@ -41,13 +41,6 @@ docs/column_inventory.csv
 docs/data_dictionary.md
 docs/DCI_Execution_Plan.pdf
 
-tests/*
-!tests/test_press_cover_stability.py
-!tests/test_press_cover_pipeline.py
-!tests/test_threat.py
-!tests/test_threat_analysis.py
-!tests/test_disruption_recovery.py
-
 # Derived window tables (built from tracking) -- never push
 data/
 
