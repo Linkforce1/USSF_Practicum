@@ -55,14 +55,14 @@ the refreshed data.
 
 ## Notebooks
 
-`notebooks/phase1_adjacency.ipynb` is verified top-to-bottom (Restart Kernel and Run All,
+`notebooks/01_adjacency.ipynb` is verified top-to-bottom (Restart Kernel and Run All,
 ~100 s). It contains only the Gate 1 validation tables and a stratified static frame grid;
 the earlier animation and clip-diagnostic cells were removed to keep the notebook small
 and avoid embedding raw tracking frames. Outputs are deliberately cleared in the saved
 notebook. Clear them again after any local run before committing:
 
 ```bash
-jupyter nbconvert --clear-output --inplace notebooks/phase1_adjacency.ipynb
+jupyter nbconvert --clear-output --inplace notebooks/01_adjacency.ipynb
 ```
 
 ## Coordination metrics
