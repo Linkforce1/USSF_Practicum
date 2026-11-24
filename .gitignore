@@ -46,6 +46,7 @@ tests/*
 !tests/test_press_cover_pipeline.py
 !tests/test_threat.py
 !tests/test_threat_analysis.py
+!tests/test_disruption_recovery.py
 
 # Derived window tables (built from tracking) -- never push
 data/
