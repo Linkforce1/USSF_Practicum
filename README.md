@@ -64,11 +64,14 @@ Each step depends on the previous one.
 6. **Window threat.** `python scripts/build_window_threat.py`
 7. **Outcome analysis.** Execute
    `notebooks/analysis/block_dci_vs_threat_analysis.ipynb`. It writes the
-   `block/phase9/` results used by `league_analysis` in step 8.
-8. **Descriptive notebooks**, in any order: `dci_distributions_analysis`,
+   `block/phase9/` results used by `league_analysis` in step 9.
+8. **Disruption mechanism.** Run
+   `python scripts/build_disruption_mechanism.py --all --workers 4`, then execute
+   `notebooks/analysis/disruption_mechanism.ipynb`.
+9. **Descriptive notebooks**, in any order: `dci_distributions_analysis`,
    `temporal_analysis`, `league_analysis` (all in `notebooks/analysis/`) and
    `notebooks/04_scenario_overlap.ipynb`.
-9. **Sensitivity and formations.** Run each builder, then its notebook:
+10. **Sensitivity and formations.** Run each builder, then its notebook:
    - `python scripts/sensitivity/build_block_sensitivity.py`, then
      `block_sensitivity_analysis.ipynb`;
    - `python scripts/sensitivity/build_block_sensitivity_xt.py`, then
